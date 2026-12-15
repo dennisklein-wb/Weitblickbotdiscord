@@ -22,6 +22,7 @@ export const CATEGORY_ICONS = {
   Utility: '🔧',
   Verification: '✅',
   Welcome: '👋',
+  Weitblick: '🌅',
 };
 
 /** Commands that always stay available so admins can recover access. */
