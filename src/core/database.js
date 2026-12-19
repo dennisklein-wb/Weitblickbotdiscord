@@ -1,10 +1,15 @@
 'use strict';
 
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 const { env } = require('./env');
 const { createLogger } = require('./logger');
 
 const log = createLogger('db');
+
+// BIGINT (int8, OID 20) standardmäßig als JS-Number zurückgeben.
+// Alle gespeicherten Werte (Zeitstempel, XP) liegen weit unter 2^53,
+// daher ist die Umwandlung verlustfrei und entspricht dem alten SQLite-Verhalten.
+types.setTypeParser(20, (value) => (value === null ? null : Number(value)));
 
 let instance = null;
 
@@ -122,10 +127,62 @@ async function initDatabase() {
 
   await connectWithRetry(pool);
   await pool.query(SCHEMA);
+  await runMigrations(pool);
 
   instance = new Database(pool);
   log.info('PostgreSQL verbunden und Schema geprüft.');
   return instance;
+}
+
+/**
+ * Bringt bereits bestehende Tabellen auf den aktuellen Stand.
+ * Zeitstempel wurden früher als INTEGER (32 Bit) angelegt; seit der
+ * Umstellung auf Millisekunden (Date.now) sind BIGINT (64 Bit) nötig.
+ * ALTER COLUMN TYPE BIGINT ist idempotent, daher gefahrlos wiederholbar.
+ */
+async function runMigrations(pool) {
+  const statements = [
+    'ALTER TABLE members ALTER COLUMN last_message_xp TYPE BIGINT',
+    'ALTER TABLE members ALTER COLUMN joined_at TYPE BIGINT',
+    'ALTER TABLE member_events ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE quiz_participation ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE quiz_stats ALTER COLUMN last_played_at TYPE BIGINT',
+    'ALTER TABLE quiz_history ALTER COLUMN published_at TYPE BIGINT',
+    'ALTER TABLE duels ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE duels ALTER COLUMN finished_at TYPE BIGINT',
+    'ALTER TABLE warnings ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE moderation_log ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE leads ALTER COLUMN follow_up_at TYPE BIGINT',
+    'ALTER TABLE leads ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE leads ALTER COLUMN updated_at TYPE BIGINT',
+    'ALTER TABLE lead_notes ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE lead_audit ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE ai_alerts ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE suggestions ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE giveaways ALTER COLUMN ends_at TYPE BIGINT',
+    'ALTER TABLE giveaways ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE giveaway_entries ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE polls ALTER COLUMN ends_at TYPE BIGINT',
+    'ALTER TABLE polls ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE events ALTER COLUMN starts_at TYPE BIGINT',
+    'ALTER TABLE events ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE event_signups ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE challenges ALTER COLUMN starts_at TYPE BIGINT',
+    'ALTER TABLE challenges ALTER COLUMN ends_at TYPE BIGINT',
+    'ALTER TABLE challenges ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE challenge_entries ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE xp_log ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE tool_usage ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE temp_voice ALTER COLUMN created_at TYPE BIGINT',
+    'ALTER TABLE system_log ALTER COLUMN created_at TYPE BIGINT',
+  ];
+  for (const sql of statements) {
+    try {
+      await pool.query(sql);
+    } catch (err) {
+      log.warn(`Migration übersprungen (${sql}): ${err.message}`);
+    }
+  }
 }
 
 function getDb() {
@@ -150,8 +207,8 @@ CREATE TABLE IF NOT EXISTS members (
   xp              INTEGER NOT NULL DEFAULT 0,
   level           INTEGER NOT NULL DEFAULT 1,
   messages        INTEGER NOT NULL DEFAULT 0,
-  last_message_xp INTEGER NOT NULL DEFAULT 0,
-  joined_at       INTEGER NOT NULL DEFAULT 0,
+  last_message_xp BIGINT NOT NULL DEFAULT 0,
+  joined_at       BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (guild_id, user_id)
 );
 
@@ -161,7 +218,7 @@ CREATE TABLE IF NOT EXISTS member_events (
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   type       TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- Quiz-Auswertung pro Teilnahme
@@ -172,7 +229,7 @@ CREATE TABLE IF NOT EXISTS quiz_participation (
   question_id  TEXT NOT NULL,
   correct      INTEGER NOT NULL DEFAULT 0,
   answer_index INTEGER,
-  created_at   INTEGER NOT NULL
+  created_at   BIGINT NOT NULL
 );
 
 -- Aggregierte Quiz-Statistik pro Nutzer
@@ -183,7 +240,7 @@ CREATE TABLE IF NOT EXISTS quiz_stats (
   correct        INTEGER NOT NULL DEFAULT 0,
   streak         INTEGER NOT NULL DEFAULT 0,
   best_streak    INTEGER NOT NULL DEFAULT 0,
-  last_played_at INTEGER NOT NULL DEFAULT 0,
+  last_played_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (guild_id, user_id)
 );
 
@@ -195,7 +252,7 @@ CREATE TABLE IF NOT EXISTS quiz_history (
   message_id    TEXT,
   question_id   TEXT NOT NULL,
   correct_index INTEGER NOT NULL,
-  published_at  INTEGER NOT NULL,
+  published_at  BIGINT NOT NULL,
   revealed      INTEGER NOT NULL DEFAULT 0
 );
 
@@ -209,8 +266,8 @@ CREATE TABLE IF NOT EXISTS duels (
   score_challenger INTEGER NOT NULL DEFAULT 0,
   score_opponent   INTEGER NOT NULL DEFAULT 0,
   winner_id        TEXT,
-  created_at       INTEGER NOT NULL,
-  finished_at      INTEGER
+  created_at       BIGINT NOT NULL,
+  finished_at      BIGINT
 );
 
 -- Verwarnungen
@@ -220,7 +277,7 @@ CREATE TABLE IF NOT EXISTS warnings (
   user_id      TEXT NOT NULL,
   moderator_id TEXT NOT NULL,
   reason       TEXT,
-  created_at   INTEGER NOT NULL
+  created_at   BIGINT NOT NULL
 );
 
 -- Moderations-Log
@@ -231,7 +288,7 @@ CREATE TABLE IF NOT EXISTS moderation_log (
   moderator_id TEXT,
   target_id    TEXT,
   reason       TEXT,
-  created_at   INTEGER NOT NULL
+  created_at   BIGINT NOT NULL
 );
 
 -- CRM Leads
@@ -245,9 +302,9 @@ CREATE TABLE IF NOT EXISTS leads (
   status         TEXT NOT NULL DEFAULT 'neu',
   priority       TEXT NOT NULL DEFAULT 'normal',
   source         TEXT,
-  follow_up_at   INTEGER,
-  created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL
+  follow_up_at   BIGINT,
+  created_at     BIGINT NOT NULL,
+  updated_at     BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS lead_notes (
@@ -255,7 +312,7 @@ CREATE TABLE IF NOT EXISTS lead_notes (
   lead_id    INTEGER NOT NULL,
   author_id  TEXT NOT NULL,
   content    TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
+  created_at BIGINT NOT NULL,
   FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
 );
 
@@ -266,7 +323,7 @@ CREATE TABLE IF NOT EXISTS lead_audit (
   actor_id   TEXT,
   action     TEXT NOT NULL,
   detail     TEXT,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- AI-Interesse Warnungen (nur zur menschlichen Prüfung)
@@ -280,7 +337,7 @@ CREATE TABLE IF NOT EXISTS ai_alerts (
   reason     TEXT,
   snippet    TEXT,
   status     TEXT NOT NULL DEFAULT 'neu',
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- Vorschläge
@@ -293,7 +350,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
   status     TEXT NOT NULL DEFAULT 'offen',
   upvotes    INTEGER NOT NULL DEFAULT 0,
   downvotes  INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS suggestion_votes (
@@ -313,15 +370,15 @@ CREATE TABLE IF NOT EXISTS giveaways (
   host_id       TEXT,
   message_id    TEXT,
   winners_count INTEGER NOT NULL DEFAULT 1,
-  ends_at       INTEGER NOT NULL,
+  ends_at       BIGINT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'laufend',
-  created_at    INTEGER NOT NULL
+  created_at    BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS giveaway_entries (
   giveaway_id INTEGER NOT NULL,
   user_id     TEXT NOT NULL,
-  created_at  INTEGER NOT NULL,
+  created_at  BIGINT NOT NULL,
   PRIMARY KEY (giveaway_id, user_id),
   FOREIGN KEY (giveaway_id) REFERENCES giveaways(id) ON DELETE CASCADE
 );
@@ -334,9 +391,9 @@ CREATE TABLE IF NOT EXISTS polls (
   question   TEXT NOT NULL,
   options    TEXT NOT NULL,
   message_id TEXT,
-  ends_at    INTEGER,
+  ends_at    BIGINT,
   status     TEXT NOT NULL DEFAULT 'laufend',
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS poll_votes (
@@ -355,18 +412,18 @@ CREATE TABLE IF NOT EXISTS events (
   title       TEXT NOT NULL,
   description TEXT,
   location    TEXT,
-  starts_at   INTEGER NOT NULL,
+  starts_at   BIGINT NOT NULL,
   capacity    INTEGER NOT NULL DEFAULT 0,
   message_id  TEXT,
   status      TEXT NOT NULL DEFAULT 'geplant',
-  created_at  INTEGER NOT NULL
+  created_at  BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS event_signups (
   event_id   INTEGER NOT NULL,
   user_id    TEXT NOT NULL,
   status     TEXT NOT NULL DEFAULT 'angemeldet',
-  created_at INTEGER NOT NULL,
+  created_at BIGINT NOT NULL,
   PRIMARY KEY (event_id, user_id),
   FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
 );
@@ -380,10 +437,10 @@ CREATE TABLE IF NOT EXISTS challenges (
   title       TEXT NOT NULL,
   description TEXT,
   data        TEXT,
-  starts_at   INTEGER NOT NULL,
-  ends_at     INTEGER NOT NULL,
+  starts_at   BIGINT NOT NULL,
+  ends_at     BIGINT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'geplant',
-  created_at  INTEGER NOT NULL
+  created_at  BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS challenge_entries (
@@ -392,7 +449,7 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
   user_id      TEXT NOT NULL,
   value        DOUBLE PRECISION,
   correct      INTEGER,
-  created_at   INTEGER NOT NULL,
+  created_at   BIGINT NOT NULL,
   FOREIGN KEY (challenge_id) REFERENCES challenges(id) ON DELETE CASCADE
 );
 
@@ -403,7 +460,7 @@ CREATE TABLE IF NOT EXISTS xp_log (
   user_id    TEXT NOT NULL,
   amount     INTEGER NOT NULL,
   source     TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- Analytics-Tageswerte
@@ -421,7 +478,7 @@ CREATE TABLE IF NOT EXISTS tool_usage (
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   tool       TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- Geburtstage
@@ -439,7 +496,7 @@ CREATE TABLE IF NOT EXISTS temp_voice (
   channel_id TEXT PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   owner_id   TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 -- System-Log / Statusanzeige
@@ -449,7 +506,7 @@ CREATE TABLE IF NOT EXISTS system_log (
   level      TEXT NOT NULL,
   module     TEXT,
   message    TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_quiz_part_guild_user ON quiz_participation(guild_id, user_id);

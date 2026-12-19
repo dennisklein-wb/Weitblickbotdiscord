@@ -13,7 +13,7 @@ async function increment(db, guildId, metric, amount = 1) {
   await db
     .prepare(
       `INSERT INTO analytics_daily (guild_id, date, metric, value) VALUES (?,?,?,?)
-       ON CONFLICT(guild_id, date, metric) DO UPDATE SET value = value + excluded.value`
+       ON CONFLICT(guild_id, date, metric) DO UPDATE SET value = analytics_daily.value + excluded.value`
     )
     .run(guildId, day, metric, amount);
 }

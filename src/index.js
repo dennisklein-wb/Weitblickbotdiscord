@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { REST, Routes } = require('discord.js');
 const { createClient } = require('./core/client');
 const { initDatabase } = require('./core/database');
 const { loadModules } = require('./core/moduleLoader');
@@ -10,6 +11,27 @@ const { validateEnv, env } = require('./core/env');
 const { createLogger } = require('./core/logger');
 
 const log = createLogger('main');
+
+/**
+ * Registriert die Slash-Commands beim Discord-API.
+ * Guild-Commands (sofort verfügbar), wenn GUILD_ID gesetzt ist, sonst global.
+ * Fehler brechen den Start nicht ab – der Bot läuft weiter.
+ */
+async function registerCommands(commands) {
+  const body = commands.map((c) => c.data.toJSON());
+  const rest = new REST({ version: '10' }).setToken(env.token);
+  try {
+    if (env.guildId) {
+      await rest.put(Routes.applicationGuildCommands(env.clientId, env.guildId), { body });
+      log.info(`${body.length} Guild-Commands für ${env.guildId} registriert.`);
+    } else {
+      await rest.put(Routes.applicationCommands(env.clientId), { body });
+      log.info(`${body.length} globale Commands registriert.`);
+    }
+  } catch (err) {
+    log.error(`Command-Registrierung fehlgeschlagen: ${err.message}`);
+  }
+}
 
 function loadCentralEvents(client) {
   const dir = path.join(__dirname, 'events');
@@ -44,6 +66,8 @@ async function main() {
 
   loadModules(client);
   loadCentralEvents(client);
+
+  if (client.commands.size) await registerCommands(client.commands);
 
   process.on('unhandledRejection', (reason) => {
     log.error(`Unhandled Rejection: ${reason instanceof Error ? reason.stack : reason}`);

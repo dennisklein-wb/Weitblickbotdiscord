@@ -390,8 +390,8 @@ const answerButton = {
           `INSERT INTO quiz_stats (guild_id, user_id, participated, correct, streak, best_streak, last_played_at)
            VALUES (?,?,1,?,?,?,?)
            ON CONFLICT(guild_id, user_id) DO UPDATE SET
-             participated = participated + 1,
-             correct = correct + excluded.correct,
+             participated = quiz_stats.participated + 1,
+             correct = quiz_stats.correct + excluded.correct,
              streak = excluded.streak,
              best_streak = excluded.best_streak,
              last_played_at = excluded.last_played_at`
