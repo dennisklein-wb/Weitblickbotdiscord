@@ -134,7 +134,7 @@ const buttons = [
           return interaction.reply({ embeds: [error('Unbekanntes Modul.')], flags: MessageFlags.Ephemeral });
         }
         const next = !client.config.isEnabled(interaction.guildId, module);
-        client.config.set(interaction.guildId, module, 'enabled', next);
+        await client.config.set(interaction.guildId, module, 'enabled', next);
         client.systemLog('info', 'admin', `Modul "${module}" ${next ? 'aktiviert' : 'deaktiviert'} (durch ${interaction.user.id}).`);
         return interaction.update(buildPanel(client, interaction.guildId));
       } catch (err) {

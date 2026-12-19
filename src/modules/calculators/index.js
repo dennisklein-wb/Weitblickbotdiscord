@@ -485,14 +485,14 @@ function resultEmbed(calc, result) {
   return embed({ title: `${calc.emoji} ${calc.label}`, color: theme.primary, fields });
 }
 
-function trackUsage(client, guildId, userId, tool) {
+async function trackUsage(client, guildId, userId, tool) {
   try {
-    client.db.prepare('INSERT INTO tool_usage (guild_id, user_id, tool, created_at) VALUES (?,?,?,?)').run(guildId, userId, tool, Date.now());
+    await client.db.prepare('INSERT INTO tool_usage (guild_id, user_id, tool, created_at) VALUES (?,?,?,?)').run(guildId, userId, tool, Date.now());
   } catch {
     /* Nutzungserfassung darf den Ablauf nicht stören */
   }
   try {
-    increment(client.db, guildId, `tool_${tool}`);
+    await increment(client.db, guildId, `tool_${tool}`);
   } catch {
     /* Analytics optional */
   }
@@ -505,9 +505,9 @@ function safeReply(interaction, embedBuilder) {
 }
 
 /** Passende Ausgabe der Ergebnis-Embeds (ephemeral). */
-function replyResult(interaction, calc, v, client) {
+async function replyResult(interaction, calc, v, client) {
   const result = calc.compute(v);
-  trackUsage(client, interaction.guildId, interaction.user.id, calc.name);
+  await trackUsage(client, interaction.guildId, interaction.user.id, calc.name);
   return interaction.reply({ embeds: [resultEmbed(calc, result)], flags: MessageFlags.Ephemeral });
 }
 
@@ -576,7 +576,7 @@ const rechnerCommand = {
       for (const o of calc.options) {
         v[o.name] = interaction.options.getNumber(o.name) ?? 0;
       }
-      return replyResult(interaction, calc, v, client);
+      return await replyResult(interaction, calc, v, client);
     } catch (err) {
       client.logger?.error?.(`/rechner Fehler: ${err.message}`);
       return safeReply(interaction, error('Die Berechnung ist fehlgeschlagen.'));
@@ -646,7 +646,7 @@ const buttons = [
         }
 
         if (calc.noInput) {
-          return replyResult(interaction, calc, {}, client);
+          return await replyResult(interaction, calc, {}, client);
         }
 
         if (Array.isArray(calc.modal) && calc.modal.length > 0) {
@@ -695,7 +695,7 @@ const modals = [
           v[f.id] = n;
         }
 
-        return replyResult(interaction, calc, v, client);
+        return await replyResult(interaction, calc, v, client);
       } catch (err) {
         client.logger?.error?.(`calc_modal Fehler: ${err.message}`);
         return safeReply(interaction, error('Die Berechnung ist fehlgeschlagen.'));

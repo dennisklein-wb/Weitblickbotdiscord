@@ -227,16 +227,16 @@ async function execute(client, interaction) {
 
     // Öffentliche/self-Subcommands
     if (sub === 'info') return handleInfo(interaction);
-    if (sub === 'optout') return handleOpt(client, interaction, true);
-    if (sub === 'optin') return handleOpt(client, interaction, false);
+    if (sub === 'optout') return await handleOpt(client, interaction, true);
+    if (sub === 'optin') return await handleOpt(client, interaction, false);
 
     // Ab hier Team erforderlich
     if (!isModuleTeam(client, interaction.member, guildId)) {
       return interaction.reply({ embeds: [denyEmbed(client, 'Diese Aktion ist dem Team vorbehalten.')], flags: MessageFlags.Ephemeral });
     }
 
-    if (sub === 'setup') return handleSetup(client, interaction);
-    if (sub === 'liste') return handleListe(client, interaction);
+    if (sub === 'setup') return await handleSetup(client, interaction);
+    if (sub === 'liste') return await handleListe(client, interaction);
   } catch (err) {
     client.logger.error(`Fehler in /interesse: ${err.stack || err.message}`);
     const payload = { embeds: [error('Bei der Verarbeitung ist ein Fehler aufgetreten.')], flags: MessageFlags.Ephemeral };
@@ -264,7 +264,7 @@ function handleInfo(interaction) {
   return interaction.reply({ embeds: [info(description, 'AI-Interesse-Erkennung – Transparenz')], flags: MessageFlags.Ephemeral });
 }
 
-function handleOpt(client, interaction, optOut) {
+async function handleOpt(client, interaction, optOut) {
   const guildId = interaction.guildId;
   const userId = interaction.user.id;
   const list = client.config.get(guildId, MODULE, 'optedOutUsers', []) || [];
@@ -275,7 +275,7 @@ function handleOpt(client, interaction, optOut) {
   } else {
     set.delete(userId);
   }
-  client.config.set(guildId, MODULE, 'optedOutUsers', [...set]);
+  await client.config.set(guildId, MODULE, 'optedOutUsers', [...set]);
 
   const description = optOut
     ? 'Du wurdest von der Interesse-Erkennung ausgenommen. Deine Nachrichten werden nicht mehr ausgewertet.'
@@ -283,7 +283,7 @@ function handleOpt(client, interaction, optOut) {
   return interaction.reply({ embeds: [success(description, optOut ? 'Opt-out aktiv' : 'Opt-in aktiv')], flags: MessageFlags.Ephemeral });
 }
 
-function handleSetup(client, interaction) {
+async function handleSetup(client, interaction) {
   const guildId = interaction.guildId;
   const monitored = interaction.options.getChannel('monitoredchannel');
   const alert = interaction.options.getChannel('alertchannel');
@@ -295,7 +295,7 @@ function handleSetup(client, interaction) {
   if (monitored) {
     const list = client.config.get(guildId, MODULE, 'monitoredChannels', []) || [];
     if (!list.includes(monitored.id)) {
-      client.config.set(guildId, MODULE, 'monitoredChannels', [...list, monitored.id]);
+      await client.config.set(guildId, MODULE, 'monitoredChannels', [...list, monitored.id]);
       changes.push(`Überwachter Kanal ergänzt: <#${monitored.id}>`);
     } else {
       changes.push(`Kanal <#${monitored.id}> war bereits überwacht.`);
@@ -303,14 +303,14 @@ function handleSetup(client, interaction) {
   }
 
   if (alert) {
-    client.config.set(guildId, MODULE, 'alertChannel', alert.id);
+    await client.config.set(guildId, MODULE, 'alertChannel', alert.id);
     changes.push(`Alert-Kanal gesetzt: <#${alert.id}>`);
   }
 
   if (kategorie) {
     const cats = client.config.get(guildId, MODULE, 'categories', []) || [];
     if (!cats.includes(kategorie)) {
-      client.config.set(guildId, MODULE, 'categories', [...cats, kategorie]);
+      await client.config.set(guildId, MODULE, 'categories', [...cats, kategorie]);
       changes.push(`Kategorie ergänzt: ${CATEGORY_LABELS[kategorie] || kategorie}`);
     } else {
       changes.push(`Kategorie war bereits aktiv: ${CATEGORY_LABELS[kategorie] || kategorie}`);
@@ -318,7 +318,7 @@ function handleSetup(client, interaction) {
   }
 
   if (sensitivitaet != null) {
-    client.config.set(guildId, MODULE, 'sensitivity', sensitivitaet);
+    await client.config.set(guildId, MODULE, 'sensitivity', sensitivitaet);
     changes.push(`Sensitivität gesetzt: ${sensitivitaet}`);
   }
 
@@ -329,20 +329,20 @@ function handleSetup(client, interaction) {
     });
   }
 
-  client.config.set(guildId, MODULE, 'enabled', true);
+  await client.config.set(guildId, MODULE, 'enabled', true);
   return interaction.reply({
     embeds: [success(changes.map((c) => `• ${c}`).join('\n'), 'Konfiguration aktualisiert')],
     flags: MessageFlags.Ephemeral,
   });
 }
 
-function handleListe(client, interaction) {
+async function handleListe(client, interaction) {
   const guildId = interaction.guildId;
   const status = interaction.options.getString('status');
 
   const rows = status
-    ? client.db.prepare('SELECT * FROM ai_alerts WHERE guild_id = ? AND status = ? ORDER BY id DESC LIMIT ?').all(guildId, status, MAX_LIST)
-    : client.db.prepare('SELECT * FROM ai_alerts WHERE guild_id = ? ORDER BY id DESC LIMIT ?').all(guildId, MAX_LIST);
+    ? await client.db.prepare('SELECT * FROM ai_alerts WHERE guild_id = ? AND status = ? ORDER BY id DESC LIMIT ?').all(guildId, status, MAX_LIST)
+    : await client.db.prepare('SELECT * FROM ai_alerts WHERE guild_id = ? ORDER BY id DESC LIMIT ?').all(guildId, MAX_LIST);
 
   if (!rows.length) {
     return interaction.reply({ embeds: [info('Keine Hinweise gefunden.')], flags: MessageFlags.Ephemeral });
@@ -396,12 +396,12 @@ const buttonMark = {
         return interaction.reply({ embeds: [error('Ungültiger Status.')], flags: MessageFlags.Ephemeral });
       }
 
-      const alert = client.db.prepare('SELECT * FROM ai_alerts WHERE id = ? AND guild_id = ?').get(alertId, interaction.guildId);
+      const alert = await client.db.prepare('SELECT * FROM ai_alerts WHERE id = ? AND guild_id = ?').get(alertId, interaction.guildId);
       if (!alert) {
         return interaction.reply({ embeds: [error('Hinweis nicht gefunden.')], flags: MessageFlags.Ephemeral });
       }
 
-      client.db.prepare('UPDATE ai_alerts SET status = ? WHERE id = ? AND guild_id = ?').run(status, alertId, interaction.guildId);
+      await client.db.prepare('UPDATE ai_alerts SET status = ? WHERE id = ? AND guild_id = ?').run(status, alertId, interaction.guildId);
       client.systemLog('info', MODULE, `Alert #${alertId} auf "${status}" gesetzt von ${interaction.user.id}`);
 
       return interaction.reply({
@@ -448,14 +448,14 @@ const messageCreate = {
       }`;
       const snippet = truncate(escapeMarkdown(message.content), SNIPPET_MAX);
 
-      client.db
+      await client.db
         .prepare(
           `INSERT INTO ai_alerts (guild_id, user_id, channel_id, message_id, category, reason, snippet, status, created_at)
            VALUES (?,?,?,?,?,?,?,?,?)`
         )
         .run(guildId, message.author.id, message.channelId, message.id, best.category, reason, snippet, 'neu', Date.now());
 
-      increment(client.db, guildId, 'ai_alert');
+      await increment(client.db, guildId, 'ai_alert');
 
       const alertChannelId = client.config.get(guildId, MODULE, 'alertChannel', null);
       if (alertChannelId) {

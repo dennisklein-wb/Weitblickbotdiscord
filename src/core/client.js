@@ -34,12 +34,13 @@ function createClient() {
 
   /** Zentrales System-Log (persistiert + optional an Log-Channel). */
   client.systemLog = (level, module, message) => {
-    try {
+    if (client.db) {
       client.db
         .prepare('INSERT INTO system_log (guild_id, level, module, message, created_at) VALUES (?,?,?,?,?)')
-        .run(null, level, module, String(message), Date.now());
-    } catch {
-      /* Log darf niemals den Bot-Ablauf unterbrechen */
+        .run(null, level, module, String(message), Date.now())
+        .catch(() => {
+          /* Log darf niemals den Bot-Ablauf unterbrechen */
+        });
     }
     const log = createLogger(module);
     (log[level] || log.info)(message);

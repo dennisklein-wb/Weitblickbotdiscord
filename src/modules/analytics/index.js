@@ -64,17 +64,17 @@ function weekdayInTz() {
  * ------------------------------------------------------------------ */
 
 /** Mitgliederwachstum der letzten n Tage. */
-function growthStats(client, guildId, days = 7) {
+async function growthStats(client, guildId, days = 7) {
   const cutoff = Date.now() - days * DAY_MS;
   try {
-    const joins = client.db
+    const joins = (await client.db
       .prepare("SELECT COUNT(*) AS c FROM member_events WHERE guild_id = ? AND type LIKE '%join%' AND created_at >= ?")
-      .get(guildId, cutoff).c;
-    const leaves = client.db
+      .get(guildId, cutoff)).c;
+    const leaves = (await client.db
       .prepare("SELECT COUNT(*) AS c FROM member_events WHERE guild_id = ? AND type LIKE '%leave%' AND created_at >= ?")
-      .get(guildId, cutoff).c;
-    const aj = sumLastDays(client.db, guildId, 'member_join', days);
-    const al = sumLastDays(client.db, guildId, 'member_leave', days);
+      .get(guildId, cutoff)).c;
+    const aj = await sumLastDays(client.db, guildId, 'member_join', days);
+    const al = await sumLastDays(client.db, guildId, 'member_leave', days);
     const j = joins || aj;
     const l = leaves || al;
     return { joins: j, leaves: l, net: j - l };
@@ -84,14 +84,14 @@ function growthStats(client, guildId, days = 7) {
 }
 
 /** Aktivität: XP und Nachrichten. */
-function activityStats(client, guildId, days = 7) {
+async function activityStats(client, guildId, days = 7) {
   const cutoff = Date.now() - days * DAY_MS;
   try {
-    const xpWeek = client.db
+    const xpWeek = (await client.db
       .prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM xp_log WHERE guild_id = ? AND created_at >= ?')
-      .get(guildId, cutoff).s;
-    const messagesTotal = client.db.prepare('SELECT COALESCE(SUM(messages), 0) AS s FROM members WHERE guild_id = ?').get(guildId).s;
-    const xpTotal = client.db.prepare('SELECT COALESCE(SUM(xp), 0) AS s FROM members WHERE guild_id = ?').get(guildId).s;
+      .get(guildId, cutoff)).s;
+    const messagesTotal = (await client.db.prepare('SELECT COALESCE(SUM(messages), 0) AS s FROM members WHERE guild_id = ?').get(guildId)).s;
+    const xpTotal = (await client.db.prepare('SELECT COALESCE(SUM(xp), 0) AS s FROM members WHERE guild_id = ?').get(guildId)).s;
     return { xpWeek, messagesTotal, xpTotal };
   } catch {
     return { xpWeek: 0, messagesTotal: 0, xpTotal: 0 };
@@ -99,14 +99,14 @@ function activityStats(client, guildId, days = 7) {
 }
 
 /** Quiz-Kennzahlen der letzten n Tage. */
-function quizStats(client, guildId, days = 7) {
+async function quizStats(client, guildId, days = 7) {
   const cutoff = Date.now() - days * DAY_MS;
   try {
-    const part = client.db
+    const part = await client.db
       .prepare('SELECT COUNT(*) AS c, COALESCE(SUM(correct), 0) AS s FROM quiz_participation WHERE guild_id = ? AND created_at >= ?')
       .get(guildId, cutoff);
-    const players = client.db.prepare('SELECT COUNT(*) AS c FROM quiz_stats WHERE guild_id = ?').get(guildId).c;
-    const bestStreak = client.db.prepare('SELECT COALESCE(MAX(best_streak), 0) AS s FROM quiz_stats WHERE guild_id = ?').get(guildId).s;
+    const players = (await client.db.prepare('SELECT COUNT(*) AS c FROM quiz_stats WHERE guild_id = ?').get(guildId)).c;
+    const bestStreak = (await client.db.prepare('SELECT COALESCE(MAX(best_streak), 0) AS s FROM quiz_stats WHERE guild_id = ?').get(guildId)).s;
     return { participations: part.c, correct: part.s, players, bestStreak };
   } catch {
     return { participations: 0, correct: 0, players: 0, bestStreak: 0 };
@@ -114,31 +114,30 @@ function quizStats(client, guildId, days = 7) {
 }
 
 /** Community-/Feature-Kennzahlen der letzten n Tage. */
-function featureStats(client, guildId, days = 7) {
+async function featureStats(client, guildId, days = 7) {
   try {
-    return {
-      pollCreated: sumLastDays(client.db, guildId, 'poll_created', days),
-      pollVote: sumLastDays(client.db, guildId, 'poll_vote', days),
-      giveawayCreated: sumLastDays(client.db, guildId, 'giveaway_created', days),
-      giveawayEntry: sumLastDays(client.db, guildId, 'giveaway_entry', days),
-      eventSignup: sumLastDays(client.db, guildId, 'event_signup', days),
-      challengeEntry: sumLastDays(client.db, guildId, 'challenge_entry', days),
-    };
+    const pollCreated = await sumLastDays(client.db, guildId, 'poll_created', days);
+    const pollVote = await sumLastDays(client.db, guildId, 'poll_vote', days);
+    const giveawayCreated = await sumLastDays(client.db, guildId, 'giveaway_created', days);
+    const giveawayEntry = await sumLastDays(client.db, guildId, 'giveaway_entry', days);
+    const eventSignup = await sumLastDays(client.db, guildId, 'event_signup', days);
+    const challengeEntry = await sumLastDays(client.db, guildId, 'challenge_entry', days);
+    return { pollCreated, pollVote, giveawayCreated, giveawayEntry, eventSignup, challengeEntry };
   } catch {
     return { pollCreated: 0, pollVote: 0, giveawayCreated: 0, giveawayEntry: 0, eventSignup: 0, challengeEntry: 0 };
   }
 }
 
 /** Nutzung der Finanzrechner (Top-Werkzeuge) der letzten n Tage. */
-function toolStats(client, guildId, days = 7) {
+async function toolStats(client, guildId, days = 7) {
   const cutoff = Date.now() - days * DAY_MS;
   try {
-    const rows = client.db
+    const rows = await client.db
       .prepare('SELECT tool, COUNT(*) AS c FROM tool_usage WHERE guild_id = ? AND created_at >= ? GROUP BY tool ORDER BY c DESC LIMIT 5')
       .all(guildId, cutoff);
-    const total = client.db
+    const total = (await client.db
       .prepare('SELECT COUNT(*) AS c FROM tool_usage WHERE guild_id = ? AND created_at >= ?')
-      .get(guildId, cutoff).c;
+      .get(guildId, cutoff)).c;
     return { total, rows };
   } catch {
     return { total: 0, rows: [] };
@@ -146,9 +145,9 @@ function toolStats(client, guildId, days = 7) {
 }
 
 /** CRM-Pipeline: Leads je Status. */
-function pipelineStats(client, guildId) {
+async function pipelineStats(client, guildId) {
   try {
-    const rows = client.db.prepare('SELECT status, COUNT(*) AS c FROM leads WHERE guild_id = ? GROUP BY status').all(guildId);
+    const rows = await client.db.prepare('SELECT status, COUNT(*) AS c FROM leads WHERE guild_id = ? GROUP BY status').all(guildId);
     const counts = {};
     for (const r of rows) counts[r.status] = r.c;
     const total = rows.reduce((acc, r) => acc + r.c, 0);
@@ -163,18 +162,18 @@ function pipelineStats(client, guildId) {
  * ------------------------------------------------------------------ */
 
 /** Gemeinsame Kennzahlenfelder für Übersicht und Report. */
-function metricsFields(client, guildId, days) {
-  const growth = growthStats(client, guildId, days);
-  const act = activityStats(client, guildId, days);
-  const quiz = quizStats(client, guildId, days);
-  const feat = featureStats(client, guildId, days);
-  const tools = toolStats(client, guildId, days);
-  const pipe = pipelineStats(client, guildId);
+async function metricsFields(client, guildId, days) {
+  const growth = await growthStats(client, guildId, days);
+  const act = await activityStats(client, guildId, days);
+  const quiz = await quizStats(client, guildId, days);
+  const feat = await featureStats(client, guildId, days);
+  const tools = await toolStats(client, guildId, days);
+  const pipe = await pipelineStats(client, guildId);
   return { growth, act, quiz, feat, tools, pipe };
 }
 
-function buildOverviewEmbed(client, guild) {
-  const m = metricsFields(client, guild.id, 7);
+async function buildOverviewEmbed(client, guild) {
+  const m = await metricsFields(client, guild.id, 7);
   return embed({
     title: '📊 Analytics-Übersicht',
     description: `Kennzahlen für **${guild.name}** (letzte 7 Tage, aggregiert).`,
@@ -191,8 +190,8 @@ function buildOverviewEmbed(client, guild) {
   });
 }
 
-function buildReportEmbed(client, guild, days = 7) {
-  const m = metricsFields(client, guild.id, days);
+async function buildReportEmbed(client, guild, days = 7) {
+  const m = await metricsFields(client, guild.id, days);
   const end = dateKey();
   const start = dateKey(new Date(Date.now() - (days - 1) * DAY_MS));
   const period = `${fmtDate(start)} – ${fmtDate(end)}`;
@@ -223,8 +222,8 @@ function pipelineText(pipe) {
   return lines.join('\n');
 }
 
-function buildPipelinesEmbed(client, guild) {
-  const pipe = pipelineStats(client, guild.id);
+async function buildPipelinesEmbed(client, guild) {
+  const pipe = await pipelineStats(client, guild.id);
   const fields = leadStatuses.map((s) => ({
     name: s,
     value: String(pipe.counts[s] || 0),
@@ -255,7 +254,7 @@ async function runWeeklyReport(client, guildId) {
     const guild = await client.guilds.fetch(guildId).catch(() => null);
     if (!guild) return;
 
-    await sendToChannel(client, channelId, { embeds: [buildReportEmbed(client, guild)] });
+    await sendToChannel(client, channelId, { embeds: [await buildReportEmbed(client, guild)] });
     client.systemLog('info', MODULE, `Wochenreport für Guild ${guildId} veröffentlicht.`);
   } catch (err) {
     client.logger.error(`runWeeklyReport (${guildId}): ${err.message}`);
@@ -271,15 +270,15 @@ async function handleStatistik(client, interaction) {
   const sub = interaction.options.getSubcommand();
 
   if (sub === 'uebersicht') {
-    return interaction.reply({ embeds: [buildOverviewEmbed(client, guild)], flags: MessageFlags.Ephemeral });
+    return interaction.reply({ embeds: [await buildOverviewEmbed(client, guild)], flags: MessageFlags.Ephemeral });
   }
 
   if (sub === 'pipelines') {
-    return interaction.reply({ embeds: [buildPipelinesEmbed(client, guild)], flags: MessageFlags.Ephemeral });
+    return interaction.reply({ embeds: [await buildPipelinesEmbed(client, guild)], flags: MessageFlags.Ephemeral });
   }
 
   if (sub === 'report') {
-    const em = buildReportEmbed(client, guild);
+    const em = await buildReportEmbed(client, guild);
     const channelId = client.config.get(guild.id, MODULE, 'reportChannel', null);
     if (channelId) {
       const posted = await sendToChannel(client, channelId, { embeds: [em] });
@@ -341,7 +340,7 @@ const events = [
       try {
         const guild = member.guild;
         if (!guild || !client.config.isEnabled(guild.id, MODULE)) return;
-        increment(client.db, guild.id, 'member_join');
+        await increment(client.db, guild.id, 'member_join');
       } catch (err) {
         client.logger.error(`guildMemberAdd (analytics): ${err.message}`);
       }
@@ -353,7 +352,7 @@ const events = [
       try {
         const guild = member.guild;
         if (!guild || !client.config.isEnabled(guild.id, MODULE)) return;
-        increment(client.db, guild.id, 'member_leave');
+        await increment(client.db, guild.id, 'member_leave');
       } catch (err) {
         client.logger.error(`guildMemberRemove (analytics): ${err.message}`);
       }

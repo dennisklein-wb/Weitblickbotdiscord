@@ -45,8 +45,8 @@ async function fetchChannel(guild, id) {
 }
 
 /** Liest den temp_voice-Eintrag zu einem Kanal. */
-function getTempVoice(client, channelId) {
-  return client.db.prepare('SELECT * FROM temp_voice WHERE channel_id = ?').get(channelId);
+async function getTempVoice(client, channelId) {
+  return await client.db.prepare('SELECT * FROM temp_voice WHERE channel_id = ?').get(channelId);
 }
 
 /** Autorisierung: Besitzer oder Admin. Sendet bei Ablehnung eine Ephemeral-Nachricht. */
@@ -163,8 +163,10 @@ async function createTempChannel(client, guild, member, cfg) {
       reason: `Temporärer Sprachkanal für ${member.user?.tag || member.id}`,
     });
 
-    client.db
-      .prepare('INSERT OR REPLACE INTO temp_voice (channel_id, guild_id, owner_id, created_at) VALUES (?, ?, ?, ?)')
+    await client.db
+      .prepare(
+        'INSERT INTO temp_voice (channel_id, guild_id, owner_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id, owner_id = excluded.owner_id, created_at = excluded.created_at'
+      )
       .run(channel.id, guild.id, member.id, Date.now());
 
     // Mitglied sofort in den neuen Kanal verschieben
@@ -183,16 +185,16 @@ async function createTempChannel(client, guild, member, cfg) {
 /** Löscht einen leeren temporären Kanal und entfernt den DB-Eintrag. */
 async function cleanupTempChannel(client, guild, channelId) {
   try {
-    const row = getTempVoice(client, channelId);
+    const row = await getTempVoice(client, channelId);
     if (!row) return;
 
     const channel = await fetchChannel(guild, channelId);
     if (channel && channel.members.size === 0) {
-      client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
+      await client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
       await channel.delete('Temporärer Sprachkanal ist leer').catch(() => {});
     } else if (!channel) {
       // Kanal existiert nicht mehr -> Eintrag bereinigen
-      client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
+      await client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
     }
   } catch (err) {
     client.logger?.error?.(`voice.cleanupTempChannel: ${err.stack || err.message}`);
@@ -235,7 +237,7 @@ async function onVoiceStateUpdate(client, oldState, newState) {
 async function onControlButton(client, interaction) {
   try {
     const [, action, channelId] = interaction.customId.split(':');
-    const row = getTempVoice(client, channelId);
+    const row = await getTempVoice(client, channelId);
     if (!row) {
       return interaction.reply({
         embeds: [error('Dieser Sprachkanal ist nicht (mehr) als temporärer Raum registriert.')],
@@ -303,7 +305,7 @@ async function onControlButton(client, interaction) {
       }
       case 'delete': {
         await interaction.reply({ embeds: [success('Der Sprachraum wird gelöscht. 🗑️')], flags: MessageFlags.Ephemeral });
-        client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
+        await client.db.prepare('DELETE FROM temp_voice WHERE channel_id = ?').run(channelId);
         await channel.delete('Raum durch Besitzer gelöscht').catch(() => {});
         return;
       }
@@ -322,7 +324,7 @@ async function onControlButton(client, interaction) {
 async function onControlModal(client, interaction) {
   try {
     const [, action, channelId] = interaction.customId.split(':');
-    const row = getTempVoice(client, channelId);
+    const row = await getTempVoice(client, channelId);
     if (!row) {
       return interaction.reply({
         embeds: [error('Dieser Sprachkanal ist nicht (mehr) als temporärer Raum registriert.')],
@@ -377,7 +379,7 @@ async function onControlModal(client, interaction) {
 async function onControlSelect(client, interaction) {
   try {
     const [base, channelId] = interaction.customId.split(':');
-    const row = getTempVoice(client, channelId);
+    const row = await getTempVoice(client, channelId);
     if (!row) {
       return interaction.reply({
         embeds: [error('Dieser Sprachkanal ist nicht (mehr) als temporärer Raum registriert.')],
@@ -416,7 +418,7 @@ async function onControlSelect(client, interaction) {
 
     if (base === TRANSFER_SELECT) {
       // Besitzwechsel nur durch aktuellen Besitzer/Admin (durch authorize bereits geprüft)
-      client.db.prepare('UPDATE temp_voice SET owner_id = ? WHERE channel_id = ?').run(targetId, channelId);
+      await client.db.prepare('UPDATE temp_voice SET owner_id = ? WHERE channel_id = ?').run(targetId, channelId);
 
       await channel.permissionOverwrites
         .edit(
@@ -518,7 +520,7 @@ async function handleSetup(client, interaction) {
   if (defaultLimit !== null) entries.defaultLimit = defaultLimit;
   if (nameTemplate) entries.roomNameTemplate = nameTemplate;
 
-  client.config.setMany(interaction.guildId, MODULE, entries);
+  await client.config.setMany(interaction.guildId, MODULE, entries);
 
   const labels = {
     hubChannel: 'Hub-Kanal',
@@ -545,7 +547,7 @@ async function handleSetup(client, interaction) {
 async function handleStatus(client, interaction) {
   const cfg = client.config.getModule(interaction.guildId, MODULE);
   const ch = (id) => (id ? `<#${id}>` : '—');
-  const row = client.db
+  const row = await client.db
     .prepare('SELECT COUNT(*) AS n FROM temp_voice WHERE guild_id = ?')
     .get(interaction.guildId);
 

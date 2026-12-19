@@ -36,28 +36,30 @@ const PRIORITIES = ['niedrig', 'normal', 'hoch'];
 /* -------------------------------------------------------------------------- */
 
 /** Schreibt einen Audit-Eintrag. */
-function addAudit(db, guildId, leadId, actorId, action, detail) {
-  db.prepare(
-    'INSERT INTO lead_audit (guild_id, lead_id, actor_id, action, detail, created_at) VALUES (?,?,?,?,?,?)'
-  ).run(guildId, leadId, actorId, action, detail == null ? null : String(detail), Date.now());
+async function addAudit(db, guildId, leadId, actorId, action, detail) {
+  await db
+    .prepare(
+      'INSERT INTO lead_audit (guild_id, lead_id, actor_id, action, detail, created_at) VALUES (?,?,?,?,?,?)'
+    )
+    .run(guildId, leadId, actorId, action, detail == null ? null : String(detail), Date.now());
 }
 
 /** Lädt einen Lead guild-gebunden. */
-function getLead(db, guildId, id) {
-  return db.prepare('SELECT * FROM leads WHERE id = ? AND guild_id = ?').get(id, guildId);
+async function getLead(db, guildId, id) {
+  return await db.prepare('SELECT * FROM leads WHERE id = ? AND guild_id = ?').get(id, guildId);
 }
 
 /** Aktueller Berater = letzter Zuweisungseintrag im Audit-Log. */
-function getBerater(db, leadId) {
-  const row = db
+async function getBerater(db, leadId) {
+  const row = await db
     .prepare("SELECT detail FROM lead_audit WHERE lead_id = ? AND action = 'berater_zuweisung' ORDER BY id DESC LIMIT 1")
     .get(leadId);
   return row ? row.detail : null;
 }
 
 /** Neueste Notizen eines Leads. */
-function getNotes(db, leadId, limit = 5) {
-  return db.prepare('SELECT * FROM lead_notes WHERE lead_id = ? ORDER BY id DESC LIMIT ?').all(leadId, limit);
+async function getNotes(db, leadId, limit = 5) {
+  return await db.prepare('SELECT * FROM lead_notes WHERE lead_id = ? ORDER BY id DESC LIMIT ?').all(leadId, limit);
 }
 
 /** Zugriffsprüfung: nur Team (Owner/Admin/Team-Rollen). */
@@ -71,9 +73,9 @@ function ensureTeam(client, interaction) {
 }
 
 /** Baut das Detail-Embed eines Leads. */
-function buildLeadEmbed(client, lead, db) {
-  const berater = getBerater(db, lead.id);
-  const notes = getNotes(db, lead.id, 5);
+async function buildLeadEmbed(client, lead, db) {
+  const berater = await getBerater(db, lead.id);
+  const notes = await getNotes(db, lead.id, 5);
   const notesText = notes.length
     ? notes
         .map((n) => `• ${discordTimestamp(n.created_at, 'd')} \`${n.author_id}\`: ${truncate(escapeMarkdown(n.content), 120)}`)
@@ -129,7 +131,7 @@ function buildLeadComponents(lead) {
 }
 
 /** Gefilterte, sortierte Lead-Abfrage mit Paginierung. */
-function queryLeads(db, guildId, { status, priority, topic, search, page }) {
+async function queryLeads(db, guildId, { status, priority, topic, search, page }) {
   const where = ['guild_id = ?'];
   const params = [guildId];
   if (status) {
@@ -149,9 +151,9 @@ function queryLeads(db, guildId, { status, priority, topic, search, page }) {
     params.push(`%${search}%`, `%${search}%`, `%${search}%`);
   }
   const whereSql = where.join(' AND ');
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE ${whereSql}`).get(...params).c;
+  const total = (await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE ${whereSql}`).get(...params)).c;
   const offset = (page - 1) * PAGE_SIZE;
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT * FROM leads WHERE ${whereSql}
        ORDER BY CASE priority WHEN 'hoch' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, updated_at DESC
@@ -290,31 +292,31 @@ async function execute(client, interaction) {
     const sub = interaction.options.getSubcommand();
     switch (sub) {
       case 'hinzufuegen':
-        return cmdHinzufuegen(client, interaction);
+        return await cmdHinzufuegen(client, interaction);
       case 'liste':
-        return cmdListe(client, interaction);
+        return await cmdListe(client, interaction);
       case 'info':
-        return cmdInfo(client, interaction);
+        return await cmdInfo(client, interaction);
       case 'status':
-        return cmdStatus(client, interaction);
+        return await cmdStatus(client, interaction);
       case 'prioritaet':
-        return cmdPrioritaet(client, interaction);
+        return await cmdPrioritaet(client, interaction);
       case 'berater':
-        return cmdBerater(client, interaction);
+        return await cmdBerater(client, interaction);
       case 'notiz':
-        return cmdNotiz(client, interaction);
+        return await cmdNotiz(client, interaction);
       case 'followup':
-        return cmdFollowup(client, interaction);
+        return await cmdFollowup(client, interaction);
       case 'entfernen':
-        return cmdEntfernen(client, interaction);
+        return await cmdEntfernen(client, interaction);
       case 'faellig':
-        return cmdFaellig(client, interaction);
+        return await cmdFaellig(client, interaction);
       case 'audit':
-        return cmdAudit(client, interaction);
+        return await cmdAudit(client, interaction);
       case 'aus-alert':
-        return cmdAusAlert(client, interaction);
+        return await cmdAusAlert(client, interaction);
       case 'pipeline':
-        return cmdPipeline(client, interaction);
+        return await cmdPipeline(client, interaction);
       default:
         return interaction.reply({ embeds: [error('Unbekannter Unterbefehl.')], flags: MessageFlags.Ephemeral });
     }
@@ -326,7 +328,7 @@ async function execute(client, interaction) {
   }
 }
 
-function cmdHinzufuegen(client, interaction) {
+async function cmdHinzufuegen(client, interaction) {
   const guildId = interaction.guildId;
   const member = interaction.options.getUser('mitglied', true);
   const topic = interaction.options.getString('thema');
@@ -334,16 +336,16 @@ function cmdHinzufuegen(client, interaction) {
   const priority = interaction.options.getString('prioritaet') || 'normal';
   const now = Date.now();
 
-  const res = client.db
+  const res = await client.db
     .prepare(
       `INSERT INTO leads (guild_id, user_id, added_by, topic, categories, status, priority, source, follow_up_at, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+       VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     )
     .run(guildId, member.id, interaction.user.id, topic || null, categories || null, 'neu', priority, 'manuell', null, now, now);
 
   const leadId = res.lastInsertRowid;
-  addAudit(client.db, guildId, leadId, interaction.user.id, 'lead_created', 'Quelle: manuell');
-  increment(client.db, guildId, 'lead_created');
+  await addAudit(client.db, guildId, leadId, interaction.user.id, 'lead_created', 'Quelle: manuell');
+  await increment(client.db, guildId, 'lead_created');
 
   return interaction.reply({
     embeds: [success(`Lead **#${leadId}** für \`${member.id}\` wurde angelegt.`)],
@@ -351,7 +353,7 @@ function cmdHinzufuegen(client, interaction) {
   });
 }
 
-function cmdListe(client, interaction) {
+async function cmdListe(client, interaction) {
   const guildId = interaction.guildId;
   const status = interaction.options.getString('status');
   const priority = interaction.options.getString('prioritaet');
@@ -359,7 +361,7 @@ function cmdListe(client, interaction) {
   const search = interaction.options.getString('suche');
   const page = Math.max(1, interaction.options.getInteger('seite') || 1);
 
-  const { total, rows } = queryLeads(client.db, guildId, { status, priority, topic, search, page });
+  const { total, rows } = await queryLeads(client.db, guildId, { status, priority, topic, search, page });
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   if (!rows.length) {
@@ -380,79 +382,79 @@ function cmdListe(client, interaction) {
   return interaction.reply({ embeds: [e], components: buildListComponents(rows), flags: MessageFlags.Ephemeral });
 }
 
-function cmdInfo(client, interaction) {
-  const lead = getLead(client.db, interaction.guildId, interaction.options.getString('id', true));
+async function cmdInfo(client, interaction) {
+  const lead = await getLead(client.db, interaction.guildId, interaction.options.getString('id', true));
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
   return interaction.reply({
-    embeds: [buildLeadEmbed(client, lead, client.db)],
+    embeds: [await buildLeadEmbed(client, lead, client.db)],
     components: buildLeadComponents(lead),
     flags: MessageFlags.Ephemeral,
   });
 }
 
-function cmdStatus(client, interaction) {
+async function cmdStatus(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
   const status = interaction.options.getString('status', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
   if (!leadStatuses.includes(status)) {
     return interaction.reply({ embeds: [error('Ungültiger Status.')], flags: MessageFlags.Ephemeral });
   }
 
   const old = lead.status;
-  client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, guildId);
-  addAudit(client.db, guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
-  increment(client.db, guildId, 'lead_status_change');
+  await client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, guildId);
+  await addAudit(client.db, guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
+  await increment(client.db, guildId, 'lead_status_change');
 
   return interaction.reply({ embeds: [success(`Status von Lead **#${id}** geändert: ${old} → ${status}`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdPrioritaet(client, interaction) {
+async function cmdPrioritaet(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
   const priority = interaction.options.getString('prioritaet', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
-  client.db.prepare('UPDATE leads SET priority = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(priority, Date.now(), id, guildId);
-  addAudit(client.db, guildId, id, interaction.user.id, 'priority_change', `${lead.priority} -> ${priority}`);
+  await client.db.prepare('UPDATE leads SET priority = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(priority, Date.now(), id, guildId);
+  await addAudit(client.db, guildId, id, interaction.user.id, 'priority_change', `${lead.priority} -> ${priority}`);
 
   return interaction.reply({ embeds: [success(`Priorität von Lead **#${id}** geändert: ${lead.priority} → ${priority}`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdBerater(client, interaction) {
+async function cmdBerater(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
   const berater = interaction.options.getUser('mitglied', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
-  addAudit(client.db, guildId, id, interaction.user.id, 'berater_zuweisung', berater.id);
-  client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, guildId);
+  await addAudit(client.db, guildId, id, interaction.user.id, 'berater_zuweisung', berater.id);
+  await client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, guildId);
 
   return interaction.reply({ embeds: [success(`Lead **#${id}** wurde \`${berater.id}\` als Berater zugewiesen.`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdNotiz(client, interaction) {
+async function cmdNotiz(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
   const text = interaction.options.getString('text', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
-  client.db.prepare('INSERT INTO lead_notes (lead_id, author_id, content, created_at) VALUES (?,?,?,?)').run(id, interaction.user.id, text, Date.now());
-  addAudit(client.db, guildId, id, interaction.user.id, 'notiz', truncate(text, 200));
-  client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, guildId);
+  await client.db.prepare('INSERT INTO lead_notes (lead_id, author_id, content, created_at) VALUES (?,?,?,?)').run(id, interaction.user.id, text, Date.now());
+  await addAudit(client.db, guildId, id, interaction.user.id, 'notiz', truncate(text, 200));
+  await client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, guildId);
 
   return interaction.reply({ embeds: [success(`Notiz zu Lead **#${id}** hinzugefügt.`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdFollowup(client, interaction) {
+async function cmdFollowup(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
   const datum = interaction.options.getString('datum', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datum.trim());
@@ -465,27 +467,27 @@ function cmdFollowup(client, interaction) {
     return interaction.reply({ embeds: [error('Ungültiges Datum.')], flags: MessageFlags.Ephemeral });
   }
 
-  client.db.prepare('UPDATE leads SET follow_up_at = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(ts, Date.now(), id, guildId);
-  addAudit(client.db, guildId, id, interaction.user.id, 'followup', datum);
+  await client.db.prepare('UPDATE leads SET follow_up_at = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(ts, Date.now(), id, guildId);
+  await addAudit(client.db, guildId, id, interaction.user.id, 'followup', datum);
 
   return interaction.reply({ embeds: [success(`Follow-up für Lead **#${id}** gesetzt: ${discordTimestamp(ts, 'D')}`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdEntfernen(client, interaction) {
+async function cmdEntfernen(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id', true);
-  const lead = getLead(client.db, guildId, id);
+  const lead = await getLead(client.db, guildId, id);
   if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
-  addAudit(client.db, guildId, id, interaction.user.id, 'delete', `Nutzer ${lead.user_id}`);
-  client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(id, guildId);
+  await addAudit(client.db, guildId, id, interaction.user.id, 'delete', `Nutzer ${lead.user_id}`);
+  await client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(id, guildId);
 
   return interaction.reply({ embeds: [success(`Lead **#${id}** wurde entfernt (Notizen kaskadiert gelöscht).`)], flags: MessageFlags.Ephemeral });
 }
 
-function cmdFaellig(client, interaction) {
+async function cmdFaellig(client, interaction) {
   const guildId = interaction.guildId;
-  const rows = client.db
+  const rows = await client.db
     .prepare('SELECT * FROM leads WHERE guild_id = ? AND follow_up_at IS NOT NULL AND follow_up_at <= ? ORDER BY follow_up_at ASC')
     .all(guildId, Date.now());
 
@@ -503,12 +505,12 @@ function cmdFaellig(client, interaction) {
   });
 }
 
-function cmdAudit(client, interaction) {
+async function cmdAudit(client, interaction) {
   const guildId = interaction.guildId;
   const id = interaction.options.getString('id');
   const rows = id
-    ? client.db.prepare('SELECT * FROM lead_audit WHERE guild_id = ? AND lead_id = ? ORDER BY id DESC LIMIT 25').all(guildId, id)
-    : client.db.prepare('SELECT * FROM lead_audit WHERE guild_id = ? ORDER BY id DESC LIMIT 25').all(guildId);
+    ? await client.db.prepare('SELECT * FROM lead_audit WHERE guild_id = ? AND lead_id = ? ORDER BY id DESC LIMIT 25').all(guildId, id)
+    : await client.db.prepare('SELECT * FROM lead_audit WHERE guild_id = ? ORDER BY id DESC LIMIT 25').all(guildId);
 
   if (!rows.length) {
     return interaction.reply({ embeds: [info('Keine Audit-Einträge gefunden.')], flags: MessageFlags.Ephemeral });
@@ -527,28 +529,28 @@ function cmdAudit(client, interaction) {
   });
 }
 
-function cmdAusAlert(client, interaction) {
+async function cmdAusAlert(client, interaction) {
   const guildId = interaction.guildId;
   const alertId = interaction.options.getInteger('alertid', true);
   const priority = interaction.options.getString('prioritaet') || 'normal';
 
-  const alert = client.db.prepare('SELECT * FROM ai_alerts WHERE id = ? AND guild_id = ?').get(alertId, guildId);
+  const alert = await client.db.prepare('SELECT * FROM ai_alerts WHERE id = ? AND guild_id = ?').get(alertId, guildId);
   if (!alert) {
     return interaction.reply({ embeds: [error('AI-Hinweis nicht gefunden.')], flags: MessageFlags.Ephemeral });
   }
 
   const now = Date.now();
-  const res = client.db
+  const res = await client.db
     .prepare(
       `INSERT INTO leads (guild_id, user_id, added_by, topic, categories, status, priority, source, follow_up_at, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+       VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     )
     .run(guildId, alert.user_id, interaction.user.id, alert.category || null, alert.category || null, 'neu', priority, 'ai', null, now, now);
 
   const leadId = res.lastInsertRowid;
-  client.db.prepare('UPDATE ai_alerts SET status = ? WHERE id = ? AND guild_id = ?').run('lead', alertId, guildId);
-  addAudit(client.db, guildId, leadId, interaction.user.id, 'aus_alert', `Alert #${alertId}`);
-  increment(client.db, guildId, 'lead_created');
+  await client.db.prepare('UPDATE ai_alerts SET status = ? WHERE id = ? AND guild_id = ?').run('lead', alertId, guildId);
+  await addAudit(client.db, guildId, leadId, interaction.user.id, 'aus_alert', `Alert #${alertId}`);
+  await increment(client.db, guildId, 'lead_created');
 
   return interaction.reply({
     embeds: [success(`Lead **#${leadId}** aus AI-Hinweis #${alertId} erstellt (Quelle: ai).`)],
@@ -556,9 +558,9 @@ function cmdAusAlert(client, interaction) {
   });
 }
 
-function cmdPipeline(client, interaction) {
+async function cmdPipeline(client, interaction) {
   const guildId = interaction.guildId;
-  const rows = client.db.prepare('SELECT status, COUNT(*) AS c FROM leads WHERE guild_id = ? GROUP BY status').all(guildId);
+  const rows = await client.db.prepare('SELECT status, COUNT(*) AS c FROM leads WHERE guild_id = ? GROUP BY status').all(guildId);
   const counts = Object.fromEntries(rows.map((r) => [r.status, r.c]));
   const total = rows.reduce((acc, r) => acc + r.c, 0);
 
@@ -585,20 +587,20 @@ const buttons = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id, status] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
         if (!leadStatuses.includes(status)) {
           return interaction.reply({ embeds: [error('Ungültiger Status.')], flags: MessageFlags.Ephemeral });
         }
 
         const old = lead.status;
-        client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, interaction.guildId);
-        addAudit(client.db, interaction.guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
-        increment(client.db, interaction.guildId, 'lead_status_change');
+        await client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, interaction.guildId);
+        await addAudit(client.db, interaction.guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
+        await increment(client.db, interaction.guildId, 'lead_status_change');
 
         return interaction.update({
-          embeds: [buildLeadEmbed(client, getLead(client.db, interaction.guildId, id), client.db)],
-          components: buildLeadComponents(getLead(client.db, interaction.guildId, id)),
+          embeds: [await buildLeadEmbed(client, await getLead(client.db, interaction.guildId, id), client.db)],
+          components: buildLeadComponents(await getLead(client.db, interaction.guildId, id)),
         });
       } catch (err) {
         client.logger.error(`Fehler in crm (Status-Button): ${err.stack || err.message}`);
@@ -615,10 +617,10 @@ const buttons = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
         return interaction.reply({
-          embeds: [buildLeadEmbed(client, lead, client.db)],
+          embeds: [await buildLeadEmbed(client, lead, client.db)],
           components: buildLeadComponents(lead),
           flags: MessageFlags.Ephemeral,
         });
@@ -636,11 +638,11 @@ const buttons = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
-        addAudit(client.db, interaction.guildId, id, interaction.user.id, 'delete', `Nutzer ${lead.user_id}`);
-        client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(id, interaction.guildId);
+        await addAudit(client.db, interaction.guildId, id, interaction.user.id, 'delete', `Nutzer ${lead.user_id}`);
+        await client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(id, interaction.guildId);
 
         return interaction.update({ embeds: [success(`Lead **#${id}** wurde entfernt.`)], components: [] });
       } catch (err) {
@@ -657,7 +659,7 @@ const buttons = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
         const modal = new ModalBuilder().setCustomId(`crm_note:${id}`).setTitle(`Notiz zu Lead #${id}`);
@@ -689,10 +691,10 @@ const selects = [
         if (!ensureTeam(client, interaction)) {
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
-        const lead = getLead(client.db, interaction.guildId, interaction.values[0]);
+        const lead = await getLead(client.db, interaction.guildId, interaction.values[0]);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
         return interaction.reply({
-          embeds: [buildLeadEmbed(client, lead, client.db)],
+          embeds: [await buildLeadEmbed(client, lead, client.db)],
           components: buildLeadComponents(lead),
           flags: MessageFlags.Ephemeral,
         });
@@ -710,7 +712,7 @@ const selects = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const id = interaction.values[0];
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
         const statusSelect = new StringSelectMenuBuilder()
@@ -738,16 +740,16 @@ const selects = [
         }
         const [, id] = interaction.customId.split(':');
         const status = interaction.values[0];
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
         if (!leadStatuses.includes(status)) {
           return interaction.reply({ embeds: [error('Ungültiger Status.')], flags: MessageFlags.Ephemeral });
         }
 
         const old = lead.status;
-        client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, interaction.guildId);
-        addAudit(client.db, interaction.guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
-        increment(client.db, interaction.guildId, 'lead_status_change');
+        await client.db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ? AND guild_id = ?').run(status, Date.now(), id, interaction.guildId);
+        await addAudit(client.db, interaction.guildId, id, interaction.user.id, 'status_change', `${old} -> ${status}`);
+        await increment(client.db, interaction.guildId, 'lead_status_change');
 
         return interaction.update({ embeds: [success(`Status von Lead **#${id}** geändert: ${old} → ${status}`)], components: [] });
       } catch (err) {
@@ -764,12 +766,12 @@ const selects = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
         const berater = interaction.values[0];
-        addAudit(client.db, interaction.guildId, id, interaction.user.id, 'berater_zuweisung', berater);
-        client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, interaction.guildId);
+        await addAudit(client.db, interaction.guildId, id, interaction.user.id, 'berater_zuweisung', berater);
+        await client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, interaction.guildId);
 
         return interaction.reply({ embeds: [success(`Lead **#${id}** wurde \`${berater}\` als Berater zugewiesen.`)], flags: MessageFlags.Ephemeral });
       } catch (err) {
@@ -793,13 +795,13 @@ const modals = [
           return interaction.reply({ embeds: [denyEmbed(client)], flags: MessageFlags.Ephemeral });
         }
         const [, id] = interaction.customId.split(':');
-        const lead = getLead(client.db, interaction.guildId, id);
+        const lead = await getLead(client.db, interaction.guildId, id);
         if (!lead) return interaction.reply({ embeds: [error('Lead nicht gefunden.')], flags: MessageFlags.Ephemeral });
 
         const text = interaction.fields.getTextInputValue('text');
-        client.db.prepare('INSERT INTO lead_notes (lead_id, author_id, content, created_at) VALUES (?,?,?,?)').run(id, interaction.user.id, text, Date.now());
-        addAudit(client.db, interaction.guildId, id, interaction.user.id, 'notiz', truncate(text, 200));
-        client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, interaction.guildId);
+        await client.db.prepare('INSERT INTO lead_notes (lead_id, author_id, content, created_at) VALUES (?,?,?,?)').run(id, interaction.user.id, text, Date.now());
+        await addAudit(client.db, interaction.guildId, id, interaction.user.id, 'notiz', truncate(text, 200));
+        await client.db.prepare('UPDATE leads SET updated_at = ? WHERE id = ? AND guild_id = ?').run(Date.now(), id, interaction.guildId);
 
         return interaction.reply({ embeds: [success(`Notiz zu Lead **#${id}** hinzugefügt.`)], flags: MessageFlags.Ephemeral });
       } catch (err) {
@@ -820,7 +822,7 @@ async function notifyDueFollowUps(client) {
     try {
       if (!client.config.isEnabled(guild.id, MODULE)) continue;
 
-      const rows = client.db
+      const rows = await client.db
         .prepare('SELECT * FROM leads WHERE guild_id = ? AND follow_up_at IS NOT NULL AND follow_up_at <= ? ORDER BY follow_up_at ASC')
         .all(guild.id, now);
       if (!rows.length) continue;
@@ -860,18 +862,18 @@ async function runRetention(client) {
       const days = Number(client.config.get(guild.id, MODULE, 'retentionDays', 365)) || 365;
       const cutoff = Date.now() - days * 86400000;
 
-      const stale = client.db
+      const stale = await client.db
         .prepare("SELECT * FROM leads WHERE guild_id = ? AND status = 'kein_weiteres_interesse' AND updated_at < ?")
         .all(guild.id, cutoff);
       for (const l of stale) {
-        addAudit(client.db, guild.id, l.id, null, 'retention_delete', `Nutzer ${l.user_id}, älter als ${days} Tage`);
-        client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(l.id, guild.id);
+        await addAudit(client.db, guild.id, l.id, null, 'retention_delete', `Nutzer ${l.user_id}, älter als ${days} Tage`);
+        await client.db.prepare('DELETE FROM leads WHERE id = ? AND guild_id = ?').run(l.id, guild.id);
       }
 
-      const staleAlerts = client.db
+      const staleAlerts = (await client.db
         .prepare("SELECT COUNT(*) AS c FROM ai_alerts WHERE guild_id = ? AND status = 'verworfen' AND created_at < ?")
-        .get(guild.id, cutoff).c;
-      client.db
+        .get(guild.id, cutoff)).c;
+      await client.db
         .prepare("DELETE FROM ai_alerts WHERE guild_id = ? AND status = 'verworfen' AND created_at < ?")
         .run(guild.id, cutoff);
 

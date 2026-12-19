@@ -39,15 +39,15 @@ function isTeam(interaction) {
 }
 
 /** Liest einen Vorschlag anhand seiner ID. */
-function getSuggestion(db, id) {
-  return db.prepare('SELECT * FROM suggestions WHERE id = ?').get(id) || null;
+async function getSuggestion(db, id) {
+  return (await db.prepare('SELECT * FROM suggestions WHERE id = ?').get(id)) || null;
 }
 
 /** Zählt die Stimmen neu und aktualisiert die Vorschlagszeile. */
-function recountVotes(db, id) {
-  const up = db.prepare('SELECT COUNT(*) AS c FROM suggestion_votes WHERE suggestion_id = ? AND value = 1').get(id).c;
-  const down = db.prepare('SELECT COUNT(*) AS c FROM suggestion_votes WHERE suggestion_id = ? AND value = -1').get(id).c;
-  db.prepare('UPDATE suggestions SET upvotes = ?, downvotes = ? WHERE id = ?').run(up, down, id);
+async function recountVotes(db, id) {
+  const up = (await db.prepare('SELECT COUNT(*) AS c FROM suggestion_votes WHERE suggestion_id = ? AND value = 1').get(id)).c;
+  const down = (await db.prepare('SELECT COUNT(*) AS c FROM suggestion_votes WHERE suggestion_id = ? AND value = -1').get(id)).c;
+  await db.prepare('UPDATE suggestions SET upvotes = ?, downvotes = ? WHERE id = ?').run(up, down, id);
   return { up, down };
 }
 
@@ -111,7 +111,7 @@ async function runBirthdayJob(client) {
       const channelId = client.config.get(guild.id, MODULE, 'birthdayChannel');
       if (!channelId) continue;
 
-      const rows = client.db
+      const rows = await client.db
         .prepare('SELECT user_id FROM birthdays WHERE guild_id = ? AND day = ? AND month = ?')
         .all(guild.id, day, month);
       if (!rows.length) continue;
@@ -192,14 +192,14 @@ const vorschlagCommand = {
         return interaction.reply({ embeds: [error('Der Vorschlagskanal ist ungültig.')], flags: MessageFlags.Ephemeral });
       }
 
-      const info2 = client.db
-        .prepare('INSERT INTO suggestions (guild_id, user_id, content, status, upvotes, downvotes, created_at) VALUES (?,?,?,?,0,0,?)')
+      const info2 = await client.db
+        .prepare('INSERT INTO suggestions (guild_id, user_id, content, status, upvotes, downvotes, created_at) VALUES (?,?,?,?,0,0,?) RETURNING id')
         .run(guildId, interaction.user.id, content, 'offen', Date.now());
       const id = Number(info2.lastInsertRowid);
 
-      const row = getSuggestion(client.db, id);
+      const row = await getSuggestion(client.db, id);
       const msg = await channel.send({ embeds: [suggestionEmbed(row)], components: suggestionComponents(id) });
-      client.db.prepare('UPDATE suggestions SET message_id = ? WHERE id = ?').run(msg.id, id);
+      await client.db.prepare('UPDATE suggestions SET message_id = ? WHERE id = ?').run(msg.id, id);
 
       return interaction.reply({ embeds: [success(`Dein Vorschlag wurde eingereicht: ${msg.url}`, '✅ Vorschlag erstellt')], flags: MessageFlags.Ephemeral });
     } catch (err) {
@@ -232,7 +232,7 @@ const geburtstagCommand = {
         const day = interaction.options.getInteger('tag', true);
         const month = interaction.options.getInteger('monat', true);
         const year = interaction.options.getInteger('jahr');
-        client.db
+        await client.db
           .prepare(
             `INSERT INTO birthdays (guild_id, user_id, day, month, year) VALUES (?,?,?,?,?)
              ON CONFLICT(guild_id, user_id) DO UPDATE SET day = excluded.day, month = excluded.month, year = excluded.year`
@@ -246,7 +246,7 @@ const geburtstagCommand = {
       }
 
       if (sub === 'entfernen') {
-        const res = client.db.prepare('DELETE FROM birthdays WHERE guild_id = ? AND user_id = ?').run(guildId, interaction.user.id);
+        const res = await client.db.prepare('DELETE FROM birthdays WHERE guild_id = ? AND user_id = ?').run(guildId, interaction.user.id);
         return interaction.reply({
           embeds: [res.changes ? success('Dein Geburtstag wurde entfernt.') : info('Es war kein Geburtstag eingetragen.')],
           flags: MessageFlags.Ephemeral,
@@ -254,7 +254,7 @@ const geburtstagCommand = {
       }
 
       // sub === 'liste'
-      const rows = client.db
+      const rows = await client.db
         .prepare('SELECT user_id, day, month, year FROM birthdays WHERE guild_id = ? ORDER BY month, day')
         .all(guildId);
       if (!rows.length) {
@@ -315,14 +315,14 @@ const rollenCommand = {
           return interaction.reply({ embeds: [error('Maximal 25 Rollen möglich.')], flags: MessageFlags.Ephemeral });
         }
         roles.push({ id: role.id, label });
-        client.config.set(guildId, MODULE, 'reactionRoles', roles);
+        await client.config.set(guildId, MODULE, 'reactionRoles', roles);
         return interaction.reply({ embeds: [success(`Rolle <@&${role.id}> als **${label}** hinzugefügt.`)], flags: MessageFlags.Ephemeral });
       }
 
       if (sub === 'entfernen') {
         const role = interaction.options.getRole('rolle', true);
         const filtered = roles.filter((r) => r.id !== role.id);
-        client.config.set(guildId, MODULE, 'reactionRoles', filtered);
+        await client.config.set(guildId, MODULE, 'reactionRoles', filtered);
         return interaction.reply({ embeds: [success(`Rolle <@&${role.id}> aus der Auswahl entfernt.`)], flags: MessageFlags.Ephemeral });
       }
 
@@ -363,8 +363,8 @@ const socialCommand = {
       const cfg = client.config.getModule(guildId, MODULE);
       const ch = (id) => (id ? `<#${id}>` : '_nicht gesetzt_');
       const roles = Array.isArray(cfg.reactionRoles) ? cfg.reactionRoles : [];
-      const suggestionCount = client.db.prepare('SELECT COUNT(*) AS c FROM suggestions WHERE guild_id = ?').get(guildId).c;
-      const birthdayCount = client.db.prepare('SELECT COUNT(*) AS c FROM birthdays WHERE guild_id = ?').get(guildId).c;
+      const suggestionCount = (await client.db.prepare('SELECT COUNT(*) AS c FROM suggestions WHERE guild_id = ?').get(guildId)).c;
+      const birthdayCount = (await client.db.prepare('SELECT COUNT(*) AS c FROM birthdays WHERE guild_id = ?').get(guildId)).c;
 
       const e = embed({
         title: '🧩 Social-Community – Dashboard',
@@ -448,19 +448,19 @@ const buttons = [
       try {
         const [, dir, idStr] = interaction.customId.split(':');
         const id = Number(idStr);
-        const row = getSuggestion(client.db, id);
+        const row = await getSuggestion(client.db, id);
         if (!row) {
           return interaction.reply({ embeds: [error('Dieser Vorschlag existiert nicht mehr.')], flags: MessageFlags.Ephemeral });
         }
         const value = dir === 'up' ? 1 : -1;
-        const existing = client.db.prepare('SELECT value FROM suggestion_votes WHERE suggestion_id = ? AND user_id = ?').get(id, interaction.user.id);
+        const existing = await client.db.prepare('SELECT value FROM suggestion_votes WHERE suggestion_id = ? AND user_id = ?').get(id, interaction.user.id);
 
         let response;
         if (existing && existing.value === value) {
-          client.db.prepare('DELETE FROM suggestion_votes WHERE suggestion_id = ? AND user_id = ?').run(id, interaction.user.id);
+          await client.db.prepare('DELETE FROM suggestion_votes WHERE suggestion_id = ? AND user_id = ?').run(id, interaction.user.id);
           response = 'Deine Stimme wurde entfernt.';
         } else {
-          client.db
+          await client.db
             .prepare(
               `INSERT INTO suggestion_votes (suggestion_id, user_id, value) VALUES (?,?,?)
                ON CONFLICT(suggestion_id, user_id) DO UPDATE SET value = excluded.value`
@@ -469,8 +469,8 @@ const buttons = [
           response = value === 1 ? 'Du hast **dafür** gestimmt. 👍' : 'Du hast **dagegen** gestimmt. 👎';
         }
 
-        recountVotes(client.db, id);
-        const fresh = getSuggestion(client.db, id);
+        await recountVotes(client.db, id);
+        const fresh = await getSuggestion(client.db, id);
         await interaction.message.edit({ embeds: [suggestionEmbed(fresh)] }).catch(() => {});
         return interaction.reply({ embeds: [info(response)], flags: MessageFlags.Ephemeral });
       } catch (err) {
@@ -491,7 +491,7 @@ const buttons = [
         if (!STATUSES.includes(status)) {
           return interaction.reply({ embeds: [error('Ungültiger Status.')], flags: MessageFlags.Ephemeral });
         }
-        const row = getSuggestion(client.db, id);
+        const row = await getSuggestion(client.db, id);
         if (!row) {
           return interaction.reply({ embeds: [error('Dieser Vorschlag existiert nicht mehr.')], flags: MessageFlags.Ephemeral });
         }
@@ -499,8 +499,8 @@ const buttons = [
           return interaction.reply({ embeds: [info('Dieser Status ist bereits gesetzt.')], flags: MessageFlags.Ephemeral });
         }
 
-        client.db.prepare('UPDATE suggestions SET status = ? WHERE id = ?').run(status, id);
-        const fresh = getSuggestion(client.db, id);
+        await client.db.prepare('UPDATE suggestions SET status = ? WHERE id = ?').run(status, id);
+        const fresh = await getSuggestion(client.db, id);
         await interaction.message.edit({ embeds: [suggestionEmbed(fresh)] }).catch(() => {});
 
         await notifyAuthor(

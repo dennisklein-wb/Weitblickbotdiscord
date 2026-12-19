@@ -72,9 +72,9 @@ function revealEmbed(question) {
 }
 
 /** Wählt eine noch nicht verwendete Frage (bei Bedarf zyklisch wiederverwenden). */
-function pickQuestion(db, guildId) {
+async function pickQuestion(db, guildId) {
   const used = new Set(
-    db.prepare('SELECT question_id FROM quiz_history WHERE guild_id = ?').all(guildId).map((r) => r.question_id)
+    (await db.prepare('SELECT question_id FROM quiz_history WHERE guild_id = ?').all(guildId)).map((r) => r.question_id)
   );
   const available = questions.filter((q) => !used.has(q.id));
   return pick(available.length ? available : questions);
@@ -99,12 +99,12 @@ async function publishQuestion(client, guild, channelId) {
   const channel = await client.channels.fetch(channelId).catch(() => null);
   if (!channel || typeof channel.send !== 'function') return null;
 
-  const question = pickQuestion(client.db, guild.id);
+  const question = await pickQuestion(client.db, guild.id);
   const now = Date.now();
-  const inserted = client.db
+  const inserted = await client.db
     .prepare(
       `INSERT INTO quiz_history (guild_id, channel_id, message_id, question_id, correct_index, published_at, revealed)
-       VALUES (?, ?, NULL, ?, ?, ?, 0)`
+       VALUES (?, ?, NULL, ?, ?, ?, 0) RETURNING id`
     )
     .run(guild.id, channelId, question.id, question.correct, now);
   const historyId = Number(inserted.lastInsertRowid);
@@ -114,13 +114,13 @@ async function publishQuestion(client, guild, channelId) {
     components: answerComponents(historyId, question),
   });
 
-  client.db.prepare('UPDATE quiz_history SET message_id = ? WHERE id = ?').run(message.id, historyId);
+  await client.db.prepare('UPDATE quiz_history SET message_id = ? WHERE id = ?').run(message.id, historyId);
 
   const delay = client.config.get(guild.id, MODULE, 'revealDelaySeconds', 300);
   scheduleReveal(client, historyId, delay);
 
   try {
-    analytics.increment(client.db, guild.id, 'quiz_published');
+    await analytics.increment(client.db, guild.id, 'quiz_published');
   } catch {
     /* Analytics ist optional */
   }
@@ -146,11 +146,11 @@ async function publishToGuild(client, guildId) {
 
 /** Löst eine Frage auf: markiert die korrekte Antwort und zeigt die Erklärung. */
 async function revealQuestion(client, historyId) {
-  const row = client.db.prepare('SELECT * FROM quiz_history WHERE id = ?').get(historyId);
+  const row = await client.db.prepare('SELECT * FROM quiz_history WHERE id = ?').get(historyId);
   if (!row || row.revealed) return;
 
   const question = questions.find((q) => q.id === row.question_id);
-  client.db.prepare('UPDATE quiz_history SET revealed = 1 WHERE id = ?').run(historyId);
+  await client.db.prepare('UPDATE quiz_history SET revealed = 1 WHERE id = ?').run(historyId);
   if (!question) return;
 
   const channel = await client.channels.fetch(row.channel_id).catch(() => null);
@@ -215,7 +215,7 @@ const command = {
       if (sub === 'info') {
         const channelId = client.config.get(guildId, MODULE, 'channel', null);
         const times = client.config.get(guildId, MODULE, 'times', ['12:00', '18:00']);
-        const stats = client.db
+        const stats = await client.db
           .prepare('SELECT participated, correct, streak, best_streak FROM quiz_stats WHERE guild_id = ? AND user_id = ?')
           .get(guildId, interaction.user.id);
         const participated = stats?.participated || 0;
@@ -249,7 +249,7 @@ const command = {
         const zeitraum = interaction.options.getString('zeitraum') || 'alltime';
         let rows = [];
         if (zeitraum === 'alltime') {
-          rows = client.db
+          rows = await client.db
             .prepare('SELECT user_id, correct, participated FROM quiz_stats WHERE guild_id = ? ORDER BY correct DESC, participated ASC LIMIT 10')
             .all(guildId);
         } else {
@@ -264,7 +264,7 @@ const command = {
           } else if (zeitraum === 'monthly') {
             since = now - 30 * 86400000;
           }
-          rows = client.db
+          rows = await client.db
             .prepare(
               `SELECT user_id, SUM(correct) AS correct, COUNT(*) AS participated
                FROM quiz_participation WHERE guild_id = ? AND created_at >= ?
@@ -352,7 +352,7 @@ const answerButton = {
     try {
       if (!guildId || Number.isNaN(historyId) || Number.isNaN(index)) return;
 
-      const row = client.db.prepare('SELECT * FROM quiz_history WHERE id = ?').get(historyId);
+      const row = await client.db.prepare('SELECT * FROM quiz_history WHERE id = ?').get(historyId);
       if (!row || row.guild_id !== guildId) {
         return interaction.reply({ embeds: [embed({ title: '⚠️ Hinweis', description: 'Diese Frage ist nicht mehr verfügbar.', color: theme.warning, footer: null })], flags: MessageFlags.Ephemeral }).catch(() => {});
       }
@@ -360,7 +360,7 @@ const answerButton = {
         return interaction.reply({ embeds: [embed({ title: '⚠️ Bereits aufgelöst', description: 'Diese Frage wurde schon aufgelöst.', color: theme.warning, footer: null })], flags: MessageFlags.Ephemeral }).catch(() => {});
       }
 
-      const already = client.db
+      const already = await client.db
         .prepare('SELECT id FROM quiz_participation WHERE guild_id = ? AND user_id = ? AND question_id = ?')
         .get(guildId, userId, row.question_id);
       if (already) {
@@ -370,14 +370,14 @@ const answerButton = {
       const correct = index === row.correct_index ? 1 : 0;
       const now = Date.now();
 
-      client.db
+      await client.db
         .prepare(
           'INSERT INTO quiz_participation (guild_id, user_id, question_id, correct, answer_index, created_at) VALUES (?,?,?,?,?,?)'
         )
         .run(guildId, userId, row.question_id, correct, index, now);
 
       // Statistik inkl. Streak-Logik
-      const stats = client.db.prepare('SELECT * FROM quiz_stats WHERE guild_id = ? AND user_id = ?').get(guildId, userId);
+      const stats = await client.db.prepare('SELECT * FROM quiz_stats WHERE guild_id = ? AND user_id = ?').get(guildId, userId);
       let streak = 0;
       if (correct) {
         const yesterday = dateKey(new Date(now - 86400000));
@@ -385,7 +385,7 @@ const answerButton = {
         streak = lastDay === yesterday ? (stats.streak || 0) + 1 : 1;
       }
       const best = Math.max(stats?.best_streak || 0, streak);
-      client.db
+      await client.db
         .prepare(
           `INSERT INTO quiz_stats (guild_id, user_id, participated, correct, streak, best_streak, last_played_at)
            VALUES (?,?,1,?,?,?,?)
@@ -403,11 +403,11 @@ const answerButton = {
       const xpCorrect = correct ? Number(client.config.get(guildId, MODULE, 'xpPerCorrect', 15)) || 0 : 0;
       const xpStreak = correct && streak >= 2 ? Number(client.config.get(guildId, MODULE, 'streakBonusXp', 5)) || 0 : 0;
       const totalXp = xpParticipation + xpCorrect + xpStreak;
-      const xpResult = xpService.addXp(client, guildId, userId, totalXp, 'quiz');
+      const xpResult = await xpService.addXp(client, guildId, userId, totalXp, 'quiz');
 
       try {
-        analytics.increment(client.db, guildId, 'quiz_participation');
-        if (correct) analytics.increment(client.db, guildId, 'quiz_correct');
+        await analytics.increment(client.db, guildId, 'quiz_participation');
+        if (correct) await analytics.increment(client.db, guildId, 'quiz_correct');
       } catch {
         /* optional */
       }

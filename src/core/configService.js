@@ -6,7 +6,10 @@ const { defaults } = require('../config/weitblick');
 /**
  * ConfigService liest/schreibt die pro-Guild Konfiguration aus der Tabelle guild_config.
  * Werte werden als JSON gespeichert, sodass auch Arrays/Objekte möglich sind.
- * Ein In-Memory-Cache verhindert unnötige DB-Zugriffe.
+ *
+ * Lese-Zugriffe (get/getModule/isEnabled) laufen synchron aus einem In-Memory-Cache.
+ * Der Cache wird beim Start (Ready-Event) über loadGuild() aus der DB befüllt.
+ * Schreib-Zugriffe (set/setMany) sind asynchron und halten den Cache aktuell.
  */
 class ConfigService {
   constructor() {
@@ -17,23 +20,39 @@ class ConfigService {
     return `${guildId}:${module}`;
   }
 
+  /** Liefert die Modul-Konfiguration aus dem Cache (bzw. Standardwerte, falls nicht geladen). */
   _loadModule(guildId, module) {
     const key = this._cacheKey(guildId, module);
-    if (this.cache.has(key)) return this.cache.get(key);
-
-    const base = { ...(defaults[module] || {}) };
-    const rows = getDb()
-      .prepare('SELECT key, value FROM guild_config WHERE guild_id = ? AND module = ?')
-      .all(guildId, module);
-    for (const row of rows) {
-      try {
-        base[row.key] = JSON.parse(row.value);
-      } catch {
-        base[row.key] = row.value;
-      }
+    if (!this.cache.has(key)) {
+      this.cache.set(key, { ...(defaults[module] || {}) });
     }
-    this.cache.set(key, base);
-    return base;
+    return this.cache.get(key);
+  }
+
+  /** Lädt die persistierte Konfiguration einer Guild aus der Datenbank in den Cache. */
+  async loadGuild(guildId) {
+    const rows = await getDb()
+      .prepare('SELECT module, key, value FROM guild_config WHERE guild_id = ?')
+      .all(guildId);
+
+    const byModule = new Map();
+    for (const row of rows) {
+      if (!byModule.has(row.module)) byModule.set(row.module, {});
+      let parsed;
+      try {
+        parsed = JSON.parse(row.value);
+      } catch {
+        parsed = row.value;
+      }
+      byModule.get(row.module)[row.key] = parsed;
+    }
+
+    for (const module of Object.keys(defaults)) {
+      this.cache.set(this._cacheKey(guildId, module), {
+        ...(defaults[module] || {}),
+        ...(byModule.get(module) || {}),
+      });
+    }
   }
 
   /** Liefert einen einzelnen Konfigurationswert (mit Fallback auf Standard). */
@@ -52,9 +71,9 @@ class ConfigService {
   }
 
   /** Setzt einen Wert und persistiert ihn. */
-  set(guildId, module, key, value) {
+  async set(guildId, module, key, value) {
     const serialized = JSON.stringify(value);
-    getDb()
+    await getDb()
       .prepare(
         `INSERT INTO guild_config (guild_id, module, key, value) VALUES (?, ?, ?, ?)
          ON CONFLICT(guild_id, module, key) DO UPDATE SET value = excluded.value`
@@ -66,9 +85,9 @@ class ConfigService {
   }
 
   /** Setzt mehrere Werte eines Moduls auf einmal. */
-  setMany(guildId, module, entries) {
+  async setMany(guildId, module, entries) {
     for (const [key, value] of Object.entries(entries)) {
-      this.set(guildId, module, key, value);
+      await this.set(guildId, module, key, value);
     }
   }
 
@@ -78,11 +97,9 @@ class ConfigService {
     return this.get(guildId, module, 'enabled', true) !== false;
   }
 
-  /** Schreibt die Standardwerte aller Module für eine Guild (nur fehlende). */
-  ensureGuildDefaults(guildId) {
-    for (const [module] of Object.entries(defaults)) {
-      this._loadModule(guildId, module);
-    }
+  /** Lädt (bzw. initialisiert) die Konfiguration einer Guild. */
+  async ensureGuildDefaults(guildId) {
+    await this.loadGuild(guildId);
   }
 
   clearCache() {

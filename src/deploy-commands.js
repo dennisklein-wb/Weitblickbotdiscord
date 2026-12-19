@@ -2,7 +2,6 @@
 
 const { REST, Routes } = require('discord.js');
 const { createClient } = require('./core/client');
-const { initDatabase } = require('./core/database');
 const { loadModules } = require('./core/moduleLoader');
 const { env, validateEnv } = require('./core/env');
 const { createLogger } = require('./core/logger');
@@ -17,7 +16,6 @@ async function deploy() {
   }
 
   const client = createClient();
-  client.db = initDatabase();
   loadModules(client);
 
   const commands = client.commands.map((c) => c.data.toJSON());

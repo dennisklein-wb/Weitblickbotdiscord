@@ -148,7 +148,7 @@ async function runDuel(client, guild, duel, questionCount, channel) {
     opponent = await client.users.fetch(duel.opponent_id);
   } catch (err) {
     client.systemLog('error', MODULE, `Duel-Spieler konnten nicht geladen werden: ${err.message}`);
-    db.prepare("UPDATE duels SET status = 'beendet', finished_at = ? WHERE id = ?").run(Date.now(), duel.id);
+    await db.prepare("UPDATE duels SET status = 'beendet', finished_at = ? WHERE id = ?").run(Date.now(), duel.id);
     duelMeta.delete(duel.id);
     return;
   }
@@ -199,26 +199,26 @@ async function runDuel(client, guild, duel, questionCount, channel) {
   if (scoreC > scoreO) winnerId = duel.challenger_id;
   else if (scoreO > scoreC) winnerId = duel.opponent_id;
 
-  db.prepare(
+  await db.prepare(
     "UPDATE duels SET status = 'beendet', score_challenger = ?, score_opponent = ?, winner_id = ?, finished_at = ? WHERE id = ?"
   ).run(scoreC, scoreO, winnerId, Date.now(), duel.id);
   duelMeta.delete(duel.id);
 
   const xpPerWin = Number(client.config.get(guild.id, MODULE, 'xpPerWin', 50)) || 0;
   if (winnerId && xpPerWin > 0) {
-    xpService.addXp(client, guild.id, winnerId, xpPerWin, 'duel');
+    await xpService.addXp(client, guild.id, winnerId, xpPerWin, 'duel');
   }
 
   try {
-    analytics.increment(db, guild.id, 'duel_played');
-    if (winnerId) analytics.increment(db, guild.id, 'duel_won');
+    await analytics.increment(db, guild.id, 'duel_played');
+    if (winnerId) await analytics.increment(db, guild.id, 'duel_won');
   } catch {
     /* optional */
   }
 
-  const total = db.prepare("SELECT COUNT(*) AS c FROM duels WHERE guild_id = ? AND status = 'beendet'").get(guild.id).c;
+  const total = (await db.prepare("SELECT COUNT(*) AS c FROM duels WHERE guild_id = ? AND status = 'beendet'").get(guild.id)).c;
   const wins = winnerId
-    ? db.prepare("SELECT COUNT(*) AS c FROM duels WHERE guild_id = ? AND status = 'beendet' AND winner_id = ?").get(guild.id, winnerId).c
+    ? (await db.prepare("SELECT COUNT(*) AS c FROM duels WHERE guild_id = ? AND status = 'beendet' AND winner_id = ?").get(guild.id, winnerId)).c
     : 0;
 
   const fields = [
@@ -280,8 +280,8 @@ const duelCommand = {
       count = clamp(count, 3, 15);
       const timeout = Number(client.config.get(guildId, MODULE, 'answerTimeoutSeconds', 30)) || 30;
 
-      const inserted = client.db
-        .prepare("INSERT INTO duels (guild_id, challenger_id, opponent_id, status, created_at) VALUES (?,?,?,'offen',?)")
+      const inserted = await client.db
+        .prepare("INSERT INTO duels (guild_id, challenger_id, opponent_id, status, created_at) VALUES (?,?,?,'offen',?) RETURNING id")
         .run(guildId, interaction.user.id, target.id, Date.now());
       const duelId = Number(inserted.lastInsertRowid);
       duelMeta.set(duelId, { questionCount: count });
@@ -322,7 +322,7 @@ const statsCommand = {
     const guildId = interaction.guildId;
     const target = interaction.options.getUser('mitglied') || interaction.user;
     try {
-      const row = client.db
+      const row = await client.db
         .prepare(
           `SELECT
              COUNT(*) AS total,
@@ -365,7 +365,7 @@ const acceptButton = {
   async execute(client, interaction) {
     const duelId = Number(interaction.customId.split(':')[1]);
     try {
-      const duel = client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
+      const duel = await client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
       if (!duel) {
         return interaction.reply({ embeds: [embed({ title: '⚠️ Hinweis', description: 'Dieses Duell existiert nicht.', color: theme.warning, footer: null })], flags: MessageFlags.Ephemeral });
       }
@@ -376,7 +376,7 @@ const acceptButton = {
         return interaction.reply({ embeds: [embed({ title: '⛔ Kein Zugriff', description: 'Nur die herausgeforderte Person kann annehmen.', color: theme.danger, footer: null })], flags: MessageFlags.Ephemeral });
       }
 
-      client.db.prepare("UPDATE duels SET status = 'laufend' WHERE id = ?").run(duelId);
+      await client.db.prepare("UPDATE duels SET status = 'laufend' WHERE id = ?").run(duelId);
 
       await interaction.update({
         content: null,
@@ -392,7 +392,7 @@ const acceptButton = {
 
       let count = duelMeta.get(duelId)?.questionCount ?? (Number(client.config.get(interaction.guildId, MODULE, 'questionCount', 10)) || 10);
       count = clamp(count, 3, 15);
-      const updated = client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
+      const updated = await client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
       runDuel(client, interaction.guild, updated, count, interaction.channel).catch((err) =>
         client.systemLog('error', MODULE, `Duell-Ablauf fehlgeschlagen: ${err.message}`)
       );
@@ -408,7 +408,7 @@ const declineButton = {
   async execute(client, interaction) {
     const duelId = Number(interaction.customId.split(':')[1]);
     try {
-      const duel = client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
+      const duel = await client.db.prepare('SELECT * FROM duels WHERE id = ?').get(duelId);
       if (!duel || duel.status !== 'offen') {
         return interaction.reply({ embeds: [embed({ title: '⚠️ Hinweis', description: 'Dieses Duell ist nicht (mehr) offen.', color: theme.warning, footer: null })], flags: MessageFlags.Ephemeral });
       }
@@ -416,7 +416,7 @@ const declineButton = {
         return interaction.reply({ embeds: [embed({ title: '⛔ Kein Zugriff', description: 'Nur die herausgeforderte Person kann ablehnen.', color: theme.danger, footer: null })], flags: MessageFlags.Ephemeral });
       }
 
-      client.db.prepare("UPDATE duels SET status = 'abgelehnt', finished_at = ? WHERE id = ?").run(Date.now(), duelId);
+      await client.db.prepare("UPDATE duels SET status = 'abgelehnt', finished_at = ? WHERE id = ?").run(Date.now(), duelId);
       duelMeta.delete(duelId);
 
       await interaction.update({

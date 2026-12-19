@@ -8,23 +8,27 @@ const { dateKey } = require('../utils/helpers');
  */
 
 /** Erhöht einen Tageszähler. */
-function increment(db, guildId, metric, amount = 1) {
+async function increment(db, guildId, metric, amount = 1) {
   const day = dateKey();
-  db.prepare(
-    `INSERT INTO analytics_daily (guild_id, date, metric, value) VALUES (?,?,?,?)
-     ON CONFLICT(guild_id, date, metric) DO UPDATE SET value = value + excluded.value`
-  ).run(guildId, day, metric, amount);
+  await db
+    .prepare(
+      `INSERT INTO analytics_daily (guild_id, date, metric, value) VALUES (?,?,?,?)
+       ON CONFLICT(guild_id, date, metric) DO UPDATE SET value = value + excluded.value`
+    )
+    .run(guildId, day, metric, amount);
 }
 
 /** Liest einen Tageswert. */
-function getValue(db, guildId, metric, day = dateKey()) {
-  const row = db.prepare('SELECT value FROM analytics_daily WHERE guild_id = ? AND date = ? AND metric = ?').get(guildId, day, metric);
+async function getValue(db, guildId, metric, day = dateKey()) {
+  const row = await db
+    .prepare('SELECT value FROM analytics_daily WHERE guild_id = ? AND date = ? AND metric = ?')
+    .get(guildId, day, metric);
   return row ? row.value : 0;
 }
 
 /** Summiert eine Metrik über die letzten n Tage (inkl. heute). */
-function sumLastDays(db, guildId, metric, days = 7) {
-  const rows = db
+async function sumLastDays(db, guildId, metric, days = 7) {
+  const rows = await db
     .prepare('SELECT value FROM analytics_daily WHERE guild_id = ? AND metric = ? ORDER BY date DESC LIMIT ?')
     .all(guildId, metric, days);
   return rows.reduce((acc, r) => acc + r.value, 0);

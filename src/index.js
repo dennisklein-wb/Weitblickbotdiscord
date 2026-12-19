@@ -39,7 +39,7 @@ async function main() {
   }
 
   const client = createClient();
-  client.db = initDatabase();
+  client.db = await initDatabase();
   client.scheduler = new Scheduler(env.timezone);
 
   loadModules(client);

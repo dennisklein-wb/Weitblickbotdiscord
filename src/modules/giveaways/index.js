@@ -44,14 +44,14 @@ function isTeam(client, member, guildId) {
 }
 
 /** Anzahl der Teilnahmen eines Gewinnspiels. */
-function entryCount(db, giveawayId) {
-  const row = db.prepare('SELECT COUNT(*) AS c FROM giveaway_entries WHERE giveaway_id = ?').get(giveawayId);
+async function entryCount(db, giveawayId) {
+  const row = await db.prepare('SELECT COUNT(*) AS c FROM giveaway_entries WHERE giveaway_id = ?').get(giveawayId);
   return row ? row.c : 0;
 }
 
 /** Zieht zufällige Gewinner (Gastgeber ausgeschlossen, keine Doppelnennungen). */
-function pickWinners(db, giveaway) {
-  const rows = db
+async function pickWinners(db, giveaway) {
+  const rows = await db
     .prepare('SELECT user_id FROM giveaway_entries WHERE giveaway_id = ? ORDER BY created_at ASC')
     .all(giveaway.id);
   const pool = [...new Set(rows.map((r) => r.user_id))].filter((id) => id !== giveaway.host_id);
@@ -111,7 +111,7 @@ async function updateGiveawayMessage(client, giveaway, winners = null) {
     if (!channel || !channel.isTextBased()) return;
     const message = await channel.messages.fetch(giveaway.message_id).catch(() => null);
     if (!message) return;
-    const entries = entryCount(client.db, giveaway.id);
+    const entries = await entryCount(client.db, giveaway.id);
     await message.edit({
       embeds: [buildGiveawayEmbed(giveaway, entries, winners)],
       components: buildGiveawayComponents(giveaway),
@@ -123,8 +123,8 @@ async function updateGiveawayMessage(client, giveaway, winners = null) {
 
 /** Beendet ein Gewinnspiel, zieht Gewinner und benachrichtigt sie. */
 async function closeGiveaway(client, giveaway, { announce = true } = {}) {
-  client.db.prepare("UPDATE giveaways SET status = 'beendet' WHERE id = ?").run(giveaway.id);
-  const winners = pickWinners(client.db, giveaway);
+  await client.db.prepare("UPDATE giveaways SET status = 'beendet' WHERE id = ?").run(giveaway.id);
+  const winners = await pickWinners(client.db, giveaway);
   const closed = { ...giveaway, status: 'beendet' };
   await updateGiveawayMessage(client, closed, winners);
 
@@ -160,7 +160,7 @@ async function closeGiveaway(client, giveaway, { announce = true } = {}) {
 /** Beendet alle abgelaufenen Gewinnspiele (Scheduler-Job). */
 async function closeExpiredGiveaways(client) {
   try {
-    const rows = client.db
+    const rows = await client.db
       .prepare("SELECT * FROM giveaways WHERE status = 'laufend' AND ends_at <= ?")
       .all(nowSec());
     for (const giveaway of rows) {
@@ -199,9 +199,9 @@ async function handleStart(client, interaction) {
 
   const createdAt = nowSec();
   const endsAt = createdAt + duration * 60;
-  const info = client.db
+  const info = await client.db
     .prepare(
-      'INSERT INTO giveaways (guild_id, channel_id, prize, host_id, message_id, winners_count, ends_at, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
+      'INSERT INTO giveaways (guild_id, channel_id, prize, host_id, message_id, winners_count, ends_at, status, created_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id'
     )
     .run(guildId, channel.id, prize, interaction.user.id, null, winnersCount, endsAt, 'laufend', createdAt);
 
@@ -222,12 +222,12 @@ async function handleStart(client, interaction) {
   try {
     message = await channel.send({ embeds: [buildGiveawayEmbed(giveaway, 0)], components: buildGiveawayComponents(giveaway) });
   } catch (err) {
-    client.db.prepare('DELETE FROM giveaways WHERE id = ?').run(giveaway.id);
+    await client.db.prepare('DELETE FROM giveaways WHERE id = ?').run(giveaway.id);
     return reply(interaction, { embeds: [error('Das Gewinnspiel konnte nicht gesendet werden. Fehlen dem Bot Rechte im Kanal?')] });
   }
 
-  client.db.prepare('UPDATE giveaways SET message_id = ? WHERE id = ?').run(message.id, giveaway.id);
-  increment(client.db, guildId, 'giveaway_created');
+  await client.db.prepare('UPDATE giveaways SET message_id = ? WHERE id = ?').run(message.id, giveaway.id);
+  await increment(client.db, guildId, 'giveaway_created');
 
   return reply(interaction, {
     embeds: [success(`Gewinnspiel **#${giveaway.id}** läuft in <#${channel.id}> bis ${ts(endsAt, 'R')}.`)],
@@ -241,7 +241,7 @@ async function handleEnd(client, interaction) {
     return reply(interaction, { embeds: [denyEmbed(client, 'Nur das Team kann Gewinnspiele beenden.')] });
   }
   const id = interaction.options.getInteger('id');
-  const giveaway = client.db.prepare('SELECT * FROM giveaways WHERE id = ? AND guild_id = ?').get(id, guildId);
+  const giveaway = await client.db.prepare('SELECT * FROM giveaways WHERE id = ? AND guild_id = ?').get(id, guildId);
   if (!giveaway) return reply(interaction, { embeds: [error(`Kein Gewinnspiel mit ID **${id}** gefunden.`)] });
   if (giveaway.status !== 'laufend') return reply(interaction, { embeds: [warn('Dieses Gewinnspiel ist bereits beendet.')] });
 
@@ -259,10 +259,10 @@ async function handleReroll(client, interaction) {
     return reply(interaction, { embeds: [denyEmbed(client, 'Nur das Team kann Gewinner neu auslosen.')] });
   }
   const id = interaction.options.getInteger('id');
-  const giveaway = client.db.prepare('SELECT * FROM giveaways WHERE id = ? AND guild_id = ?').get(id, guildId);
+  const giveaway = await client.db.prepare('SELECT * FROM giveaways WHERE id = ? AND guild_id = ?').get(id, guildId);
   if (!giveaway) return reply(interaction, { embeds: [error(`Kein Gewinnspiel mit ID **${id}** gefunden.`)] });
 
-  const winners = pickWinners(client.db, giveaway);
+  const winners = await pickWinners(client.db, giveaway);
   if (!winners.length) return reply(interaction, { embeds: [warn('Es gibt keine gültigen Teilnahmen für eine Neuauslosung.')] });
 
   await updateGiveawayMessage(client, giveaway, winners);
@@ -280,7 +280,7 @@ async function handleReroll(client, interaction) {
 /** Button-Handler: Teilnahme (customId 'giveaway_join:<id>'). */
 async function handleJoin(client, interaction) {
   const id = Number(interaction.customId.split(':')[1]);
-  const giveaway = client.db.prepare('SELECT * FROM giveaways WHERE id = ?').get(id);
+  const giveaway = await client.db.prepare('SELECT * FROM giveaways WHERE id = ?').get(id);
   if (!giveaway || (interaction.guildId && giveaway.guild_id !== interaction.guildId)) {
     return reply(interaction, { embeds: [error('Dieses Gewinnspiel existiert nicht mehr.')] });
   }
@@ -292,15 +292,15 @@ async function handleJoin(client, interaction) {
     return reply(interaction, { embeds: [warn('Dieses Gewinnspiel ist soeben abgelaufen.')] });
   }
 
-  const existing = client.db
+  const existing = await client.db
     .prepare('SELECT 1 FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?')
     .get(id, interaction.user.id);
   if (existing) {
     return reply(interaction, { embeds: [info('Du nimmst bereits an diesem Gewinnspiel teil.')] });
   }
 
-  client.db.prepare('INSERT OR IGNORE INTO giveaway_entries (giveaway_id, user_id, created_at) VALUES (?,?,?)').run(id, interaction.user.id, nowSec());
-  increment(client.db, interaction.guildId, 'giveaway_entry');
+  await client.db.prepare('INSERT INTO giveaway_entries (giveaway_id, user_id, created_at) VALUES (?,?,?) ON CONFLICT (giveaway_id, user_id) DO NOTHING').run(id, interaction.user.id, nowSec());
+  await increment(client.db, interaction.guildId, 'giveaway_entry');
   await updateGiveawayMessage(client, giveaway);
   return reply(interaction, { embeds: [success('Deine Teilnahme wurde registriert. Viel Glück! 🍀', '🎉 Teilnahme bestätigt')] });
 }
@@ -308,7 +308,7 @@ async function handleJoin(client, interaction) {
 /** Button-Handler: Teilnahme zurückziehen (customId 'giveaway_leave:<id>'). */
 async function handleLeave(client, interaction) {
   const id = Number(interaction.customId.split(':')[1]);
-  const giveaway = client.db.prepare('SELECT * FROM giveaways WHERE id = ?').get(id);
+  const giveaway = await client.db.prepare('SELECT * FROM giveaways WHERE id = ?').get(id);
   if (!giveaway || (interaction.guildId && giveaway.guild_id !== interaction.guildId)) {
     return reply(interaction, { embeds: [error('Dieses Gewinnspiel existiert nicht mehr.')] });
   }
@@ -316,7 +316,7 @@ async function handleLeave(client, interaction) {
     return reply(interaction, { embeds: [warn('Dieses Gewinnspiel ist bereits beendet.')] });
   }
 
-  const res = client.db.prepare('DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?').run(id, interaction.user.id);
+  const res = await client.db.prepare('DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?').run(id, interaction.user.id);
   if (!res.changes) {
     return reply(interaction, { embeds: [info('Du nimmst (noch) nicht an diesem Gewinnspiel teil.')] });
   }

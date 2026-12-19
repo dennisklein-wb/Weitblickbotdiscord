@@ -158,7 +158,7 @@ async function cmdStatus(client, interaction, guildId) {
   const mods = listModules();
   const lines = mods.map((key) => `${client.config.isEnabled(guildId, key) ? '✅' : '⛔'} **${moduleLabel(key)}** \`${key}\``);
 
-  const errorRows = client.db
+  const errorRows = await client.db
     .prepare("SELECT module, message, created_at FROM system_log WHERE level = 'error' ORDER BY created_at DESC LIMIT 5")
     .all();
   const errorText = errorRows.length
@@ -190,7 +190,7 @@ async function cmdModul(client, interaction, guildId) {
   if (!isConfigurable(name)) {
     return eph(interaction, error(`Unbekanntes Modul \`${name}\`. Verfügbar: ${listModules().map((k) => `\`${k}\``).join(', ')}`));
   }
-  client.config.set(guildId, name, 'enabled', aktiv);
+  await client.config.set(guildId, name, 'enabled', aktiv);
   client.systemLog('info', 'admin', `Modul "${name}" ${aktiv ? 'aktiviert' : 'deaktiviert'} (durch ${interaction.user.id}).`);
   return eph(interaction, success(`Modul **${moduleLabel(name)}** (\`${name}\`) ist jetzt ${aktiv ? '✅ aktiv' : '⛔ inaktiv'}.`));
 }
@@ -236,7 +236,7 @@ async function cmdConfig(client, interaction, guildId) {
   // Wert setzen
   const value = parseValue(rawValue);
   const known = keys.includes(key);
-  client.config.set(guildId, module, key, value);
+  await client.config.set(guildId, module, key, value);
   client.systemLog('info', 'admin', `Config ${module}.${key} gesetzt (durch ${interaction.user.id}).`);
   return eph(
     interaction,
@@ -255,7 +255,7 @@ async function cmdKanal(client, interaction, guildId) {
   if (!isConfigurable(module)) {
     return eph(interaction, error(`Unbekanntes Modul \`${module}\`.`));
   }
-  client.config.set(guildId, module, key, channel.id);
+  await client.config.set(guildId, module, key, channel.id);
   client.systemLog('info', 'admin', `Kanal ${module}.${key} = ${channel.id} (durch ${interaction.user.id}).`);
   return eph(interaction, success(`\`${module}.${key}\` zeigt jetzt auf ${channel} (\`${channel.id}\`).`));
 }
@@ -275,12 +275,12 @@ async function cmdRolle(client, interaction, guildId) {
       return eph(interaction, info(`${role} ist in \`${module}.${key}\` bereits eingetragen.`));
     }
     const next = [...current, role.id];
-    client.config.set(guildId, module, key, next);
+    await client.config.set(guildId, module, key, next);
     client.systemLog('info', 'admin', `Rolle ${role.id} zu ${module}.${key} hinzugefügt (durch ${interaction.user.id}).`);
     return eph(interaction, success(`${role} wurde zu \`${module}.${key}\` hinzugefügt.\nAktuell: ${formatValue(next)}`));
   }
 
-  client.config.set(guildId, module, key, role.id);
+  await client.config.set(guildId, module, key, role.id);
   client.systemLog('info', 'admin', `Rolle ${module}.${key} = ${role.id} (durch ${interaction.user.id}).`);
   return eph(interaction, success(`\`${module}.${key}\` ist jetzt ${role} (\`${role.id}\`).`));
 }
@@ -306,7 +306,7 @@ async function cmdQuiz(client, interaction, guildId) {
   if (reveal !== null) updates.revealDelaySeconds = reveal;
 
   if (!Object.keys(updates).length) return eph(interaction, warn('Keine Änderungen angegeben.'));
-  client.config.setMany(guildId, 'quiz', updates);
+  await client.config.setMany(guildId, 'quiz', updates);
   client.systemLog('info', 'admin', `Quiz-Konfiguration aktualisiert (durch ${interaction.user.id}).`);
   return eph(interaction, success(`Quiz-Konfiguration aktualisiert:\n${describeUpdates(updates)}`));
 }
@@ -319,7 +319,7 @@ async function cmdLevel(client, interaction, guildId) {
   if (cooldown !== null) updates.messageCooldownSeconds = cooldown;
 
   if (!Object.keys(updates).length) return eph(interaction, warn('Keine Änderungen angegeben.'));
-  client.config.setMany(guildId, 'xp', updates);
+  await client.config.setMany(guildId, 'xp', updates);
   client.systemLog('info', 'admin', `XP-Konfiguration aktualisiert (durch ${interaction.user.id}).`);
   return eph(interaction, success(`XP-System aktualisiert:\n${describeUpdates(updates)}`));
 }
@@ -347,7 +347,7 @@ async function cmdAi(client, interaction, guildId) {
   }
 
   if (!Object.keys(updates).length) return eph(interaction, warn('Keine Änderungen angegeben.'));
-  client.config.setMany(guildId, 'aiInterest', updates);
+  await client.config.setMany(guildId, 'aiInterest', updates);
   client.systemLog('info', 'admin', `AI-Konfiguration aktualisiert (durch ${interaction.user.id}).`);
   return eph(interaction, success(`AI-Interesse-Erkennung aktualisiert:\n${describeUpdates(updates)}`));
 }
@@ -369,7 +369,7 @@ async function cmdCrm(client, interaction, guildId) {
   if (kategorie) updates.category = kategorie.id;
 
   if (!Object.keys(updates).length) return eph(interaction, warn('Keine Änderungen angegeben.'));
-  client.config.setMany(guildId, 'crm', updates);
+  await client.config.setMany(guildId, 'crm', updates);
   client.systemLog('info', 'admin', `CRM-Konfiguration aktualisiert (durch ${interaction.user.id}).`);
   return eph(interaction, success(`CRM-Konfiguration aktualisiert:\n${describeUpdates(updates)}`));
 }
@@ -389,7 +389,7 @@ async function cmdReport(client, interaction, guildId) {
   }
 
   if (!Object.keys(updates).length) return eph(interaction, warn('Keine Änderungen angegeben.'));
-  client.config.setMany(guildId, 'analytics', updates);
+  await client.config.setMany(guildId, 'analytics', updates);
   const extra = wochentag !== null ? `\nWochentag: ${WEEKDAYS[wochentag]}` : '';
   client.systemLog('info', 'admin', `Report-Konfiguration aktualisiert (durch ${interaction.user.id}).`);
   return eph(interaction, success(`Analytics-Report aktualisiert:\n${describeUpdates(updates)}${extra}`));
@@ -408,7 +408,7 @@ async function cmdLogs(client, interaction) {
   sql += ' ORDER BY created_at DESC LIMIT ?';
   params.push(anzahl);
 
-  const rows = client.db.prepare(sql).all(...params);
+  const rows = await client.db.prepare(sql).all(...params);
   if (!rows.length) return eph(interaction, info('Keine Log-Einträge gefunden.'));
 
   const text = rows

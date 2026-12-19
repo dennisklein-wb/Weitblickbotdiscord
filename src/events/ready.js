@@ -16,12 +16,12 @@ module.exports = {
       status: 'online',
     });
 
-    // Standardkonfiguration für alle bekannten Guilds absichern
+    // Konfiguration aller bekannten Guilds aus der DB in den Cache laden
     for (const guild of client.guilds.cache.values()) {
       try {
-        client.config.ensureGuildDefaults(guild.id);
+        await client.config.ensureGuildDefaults(guild.id);
       } catch (err) {
-        log.warn(`Defaults für Guild ${guild.id} fehlgeschlagen: ${err.message}`);
+        log.warn(`Konfiguration für Guild ${guild.id} fehlgeschlagen: ${err.message}`);
       }
     }
 

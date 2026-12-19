@@ -18,12 +18,14 @@ function levelName(xp) {
 }
 
 /** Baut das Profil-Embed für ein Mitglied. */
-function profileEmbed(client, guildId, user, member) {
+async function profileEmbed(client, guildId, user, member) {
   const info = xpService.levelFromXp(member.xp);
-  const position = client.db
-    .prepare('SELECT COUNT(*) + 1 AS pos FROM members WHERE guild_id = ? AND xp > ?')
-    .get(guildId, member.xp).pos;
-  const quiz = client.db
+  const position = (
+    await client.db
+      .prepare('SELECT COUNT(*) + 1 AS pos FROM members WHERE guild_id = ? AND xp > ?')
+      .get(guildId, member.xp)
+  ).pos;
+  const quiz = await client.db
     .prepare('SELECT participated, correct, streak, best_streak FROM quiz_stats WHERE guild_id = ? AND user_id = ?')
     .get(guildId, user.id);
   const participated = quiz?.participated || 0;
@@ -64,7 +66,7 @@ const levelCommand = {
     const guildId = interaction.guildId;
     const user = interaction.options.getUser('mitglied') || interaction.user;
     try {
-      const member = xpService.getMember(client.db, guildId, user.id);
+      const member = await xpService.getMember(client.db, guildId, user.id);
       const info = xpService.levelFromXp(member.xp);
       return interaction.reply({
         embeds: [
@@ -106,8 +108,8 @@ const profileCommand = {
     const guildId = interaction.guildId;
     const user = interaction.options.getUser('mitglied') || interaction.user;
     try {
-      const member = xpService.getMember(client.db, guildId, user.id);
-      return interaction.reply({ embeds: [profileEmbed(client, guildId, user, member)] });
+      const member = await xpService.getMember(client.db, guildId, user.id);
+      return interaction.reply({ embeds: [await profileEmbed(client, guildId, user, member)] });
     } catch (err) {
       client.systemLog('error', MODULE, `Fehler in /profil: ${err.message}`);
       return interaction.reply({
@@ -128,10 +130,10 @@ const rankCommand = {
     try {
       const page = Math.max(1, interaction.options.getInteger('seite') || 1);
       const pageSize = 10;
-      const total = client.db.prepare('SELECT COUNT(*) AS c FROM members WHERE guild_id = ?').get(guildId).c;
+      const total = (await client.db.prepare('SELECT COUNT(*) AS c FROM members WHERE guild_id = ?').get(guildId)).c;
       const pages = Math.max(1, Math.ceil(total / pageSize));
       const safePage = Math.min(page, pages);
-      const rows = client.db
+      const rows = await client.db
         .prepare('SELECT user_id, xp, level FROM members WHERE guild_id = ? ORDER BY xp DESC LIMIT ? OFFSET ?')
         .all(guildId, pageSize, (safePage - 1) * pageSize);
 
@@ -175,20 +177,20 @@ const messageEvent = {
       if (!client.config.isEnabled(guildId, MODULE)) return;
 
       const userId = message.author.id;
-      const member = xpService.getMember(client.db, guildId, userId);
+      const member = await xpService.getMember(client.db, guildId, userId);
       const now = Date.now();
 
-      client.db.prepare('UPDATE members SET messages = messages + 1 WHERE guild_id = ? AND user_id = ?').run(guildId, userId);
+      await client.db.prepare('UPDATE members SET messages = messages + 1 WHERE guild_id = ? AND user_id = ?').run(guildId, userId);
 
       const cooldown = (Number(client.config.get(guildId, MODULE, 'messageCooldownSeconds', 60)) || 0) * 1000;
       if (cooldown > 0 && now - member.last_message_xp < cooldown) return;
 
-      client.db.prepare('UPDATE members SET last_message_xp = ? WHERE guild_id = ? AND user_id = ?').run(now, guildId, userId);
+      await client.db.prepare('UPDATE members SET last_message_xp = ? WHERE guild_id = ? AND user_id = ?').run(now, guildId, userId);
 
       const xpPer = Number(client.config.get(guildId, MODULE, 'xpPerMessage', 2)) || 0;
       if (xpPer <= 0) return;
 
-      const result = xpService.addXp(client, guildId, userId, xpPer, 'message');
+      const result = await xpService.addXp(client, guildId, userId, xpPer, 'message');
       if (result.leveledUp) {
         try {
           await message.channel.send({

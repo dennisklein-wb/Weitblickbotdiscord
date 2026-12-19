@@ -62,9 +62,9 @@ function readOptions(json) {
 }
 
 /** Stimmenverteilung einer Umfrage. */
-function getCounts(db, pollId, optionCount) {
+async function getCounts(db, pollId, optionCount) {
   const counts = new Array(optionCount).fill(0);
-  const rows = db
+  const rows = await db
     .prepare('SELECT option_index, COUNT(*) AS c FROM poll_votes WHERE poll_id = ? GROUP BY option_index')
     .all(pollId);
   for (const row of rows) {
@@ -148,7 +148,7 @@ async function updatePollMessage(client, poll) {
     const message = await channel.messages.fetch(poll.message_id).catch(() => null);
     if (!message) return;
     const options = readOptions(poll.options);
-    const counts = getCounts(client.db, poll.id, options.length);
+    const counts = await getCounts(client.db, poll.id, options.length);
     await message.edit({
       embeds: [buildPollEmbed(poll, counts)],
       components: buildPollComponents(poll, poll.status !== 'laufend'),
@@ -160,7 +160,7 @@ async function updatePollMessage(client, poll) {
 
 /** Schließt eine Umfrage und zeigt das Ergebnis an. */
 async function closePoll(client, poll) {
-  client.db.prepare("UPDATE polls SET status = 'beendet' WHERE id = ?").run(poll.id);
+  await client.db.prepare("UPDATE polls SET status = 'beendet' WHERE id = ?").run(poll.id);
   const closed = { ...poll, status: 'beendet' };
   await updatePollMessage(client, closed);
   return closed;
@@ -169,7 +169,7 @@ async function closePoll(client, poll) {
 /** Schließt alle abgelaufenen Umfragen (Scheduler-Job). */
 async function closeExpiredPolls(client) {
   try {
-    const rows = client.db
+    const rows = await client.db
       .prepare("SELECT * FROM polls WHERE status = 'laufend' AND ends_at IS NOT NULL AND ends_at <= ?")
       .all(nowSec());
     for (const poll of rows) {
@@ -208,9 +208,9 @@ async function handleCreate(client, interaction) {
 
   const createdAt = nowSec();
   const endsAt = createdAt + duration * 60;
-  const info = client.db
+  const info = await client.db
     .prepare(
-      'INSERT INTO polls (guild_id, channel_id, question, options, message_id, ends_at, status, created_at) VALUES (?,?,?,?,?,?,?,?)'
+      'INSERT INTO polls (guild_id, channel_id, question, options, message_id, ends_at, status, created_at) VALUES (?,?,?,?,?,?,?,?) RETURNING id'
     )
     .run(guildId, channel.id, question, JSON.stringify(options), null, endsAt, 'laufend', createdAt);
 
@@ -231,12 +231,12 @@ async function handleCreate(client, interaction) {
     const counts = new Array(options.length).fill(0);
     message = await channel.send({ embeds: [buildPollEmbed(poll, counts)], components: buildPollComponents(poll) });
   } catch (err) {
-    client.db.prepare('DELETE FROM polls WHERE id = ?').run(poll.id);
+    await client.db.prepare('DELETE FROM polls WHERE id = ?').run(poll.id);
     return reply(interaction, { embeds: [error('Die Umfrage konnte nicht gesendet werden. Fehlen dem Bot Rechte im Kanal?')] });
   }
 
-  client.db.prepare('UPDATE polls SET message_id = ? WHERE id = ?').run(message.id, poll.id);
-  increment(client.db, guildId, 'poll_created');
+  await client.db.prepare('UPDATE polls SET message_id = ? WHERE id = ?').run(message.id, poll.id);
+  await increment(client.db, guildId, 'poll_created');
 
   return reply(interaction, {
     embeds: [success(`Umfrage **#${poll.id}** wurde in <#${channel.id}> erstellt und endet ${ts(endsAt, 'R')}.`)],
@@ -250,7 +250,7 @@ async function handleEnd(client, interaction) {
     return reply(interaction, { embeds: [denyEmbed(client, 'Nur das Team kann Umfragen beenden.')] });
   }
   const id = interaction.options.getInteger('id');
-  const poll = client.db.prepare('SELECT * FROM polls WHERE id = ? AND guild_id = ?').get(id, guildId);
+  const poll = await client.db.prepare('SELECT * FROM polls WHERE id = ? AND guild_id = ?').get(id, guildId);
   if (!poll) return reply(interaction, { embeds: [error(`Keine Umfrage mit ID **${id}** gefunden.`)] });
   if (poll.status !== 'laufend') return reply(interaction, { embeds: [warn('Diese Umfrage ist bereits beendet.')] });
 
@@ -268,7 +268,7 @@ async function handleVote(client, interaction) {
   }
 
   const guildId = interaction.guildId;
-  const poll = client.db.prepare('SELECT * FROM polls WHERE id = ?').get(pollId);
+  const poll = await client.db.prepare('SELECT * FROM polls WHERE id = ?').get(pollId);
   if (!poll || (guildId && poll.guild_id !== guildId)) {
     return reply(interaction, { embeds: [error('Diese Umfrage existiert nicht mehr.')] });
   }
@@ -285,16 +285,16 @@ async function handleVote(client, interaction) {
     return reply(interaction, { embeds: [error('Ungültige Option.')] });
   }
 
-  const existing = client.db
+  const existing = await client.db
     .prepare('SELECT option_index FROM poll_votes WHERE poll_id = ? AND user_id = ?')
     .get(pollId, interaction.user.id);
 
   let message;
   if (existing && existing.option_index === index) {
-    client.db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').run(pollId, interaction.user.id);
+    await client.db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').run(pollId, interaction.user.id);
     message = `Deine Stimme für **${truncate(options[index], 80)}** wurde entfernt.`;
   } else {
-    client.db
+    await client.db
       .prepare(
         `INSERT INTO poll_votes (poll_id, user_id, option_index) VALUES (?,?,?)
          ON CONFLICT(poll_id, user_id) DO UPDATE SET option_index = excluded.option_index`
@@ -303,7 +303,7 @@ async function handleVote(client, interaction) {
     message = `Deine Stimme für **${truncate(options[index], 80)}** wurde gespeichert.`;
   }
 
-  increment(client.db, guildId, 'poll_vote');
+  await increment(client.db, guildId, 'poll_vote');
   await updatePollMessage(client, poll);
   return reply(interaction, { embeds: [success(message, '🗳️ Stimme erfasst')] });
 }

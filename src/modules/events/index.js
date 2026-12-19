@@ -129,19 +129,19 @@ function statusLabel(status) {
 }
 
 /** Anmeldezahlen eines Events. */
-function countsFor(db, eventId) {
+async function countsFor(db, eventId) {
   const counts = { angemeldet: 0, warteliste: 0, abgemeldet: 0, anwesend: 0 };
-  const rows = db.prepare('SELECT status, COUNT(*) AS c FROM event_signups WHERE event_id = ? GROUP BY status').all(eventId);
+  const rows = await db.prepare('SELECT status, COUNT(*) AS c FROM event_signups WHERE event_id = ? GROUP BY status').all(eventId);
   for (const row of rows) counts[row.status] = row.c;
   return counts;
 }
 
 /** Bestätigte Teilnehmer-IDs (angemeldet + anwesend). */
-function confirmedIds(db, eventId) {
-  return db
+async function confirmedIds(db, eventId) {
+  const rows = await db
     .prepare("SELECT user_id FROM event_signups WHERE event_id = ? AND status IN ('angemeldet','anwesend')")
-    .all(eventId)
-    .map((r) => r.user_id);
+    .all(eventId);
+  return rows.map((r) => r.user_id);
 }
 
 /** Baut das Event-Embed. */
@@ -187,7 +187,7 @@ async function updateEventMessage(client, ev) {
     if (!channel || !channel.isTextBased()) return;
     const message = await channel.messages.fetch(ev.message_id).catch(() => null);
     if (!message) return;
-    const counts = countsFor(client.db, ev.id);
+    const counts = await countsFor(client.db, ev.id);
     await message.edit({ embeds: [buildEventEmbed(ev, counts)], components: buildEventComponents(ev) });
   } catch (err) {
     client.systemLog('warn', MODULE, `Event #${ev.id} konnte nicht aktualisiert werden: ${err.message}`);
@@ -195,29 +195,29 @@ async function updateEventMessage(client, ev) {
 }
 
 /** Befördert den ersten Wartelisten-Nutzer nach. */
-function promoteFromWaitlist(client, ev) {
-  const next = client.db
+async function promoteFromWaitlist(client, ev) {
+  const next = await client.db
     .prepare("SELECT user_id FROM event_signups WHERE event_id = ? AND status = 'warteliste' ORDER BY created_at ASC LIMIT 1")
     .get(ev.id);
   if (!next) return null;
-  client.db
+  await client.db
     .prepare("UPDATE event_signups SET status = 'angemeldet' WHERE event_id = ? AND user_id = ?")
     .run(ev.id, next.user_id);
   return next.user_id;
 }
 
 /** Meldet einen Nutzer an (bzw. auf die Warteliste). */
-function registerUser(client, ev, userId) {
-  const existing = client.db.prepare('SELECT status FROM event_signups WHERE event_id = ? AND user_id = ?').get(ev.id, userId);
+async function registerUser(client, ev, userId) {
+  const existing = await client.db.prepare('SELECT status FROM event_signups WHERE event_id = ? AND user_id = ?').get(ev.id, userId);
   if (existing && (existing.status === 'angemeldet' || existing.status === 'anwesend')) {
     return { status: 'bereits' };
   }
 
-  const counts = countsFor(client.db, ev.id);
+  const counts = await countsFor(client.db, ev.id);
   const confirmed = counts.angemeldet + counts.anwesend;
   const status = ev.capacity > 0 && confirmed >= ev.capacity ? 'warteliste' : 'angemeldet';
 
-  client.db
+  await client.db
     .prepare(
       `INSERT INTO event_signups (event_id, user_id, status, created_at) VALUES (?,?,?,?)
        ON CONFLICT(event_id, user_id) DO UPDATE SET status = excluded.status, created_at = excluded.created_at`
@@ -227,15 +227,15 @@ function registerUser(client, ev, userId) {
 }
 
 /** Meldet einen Nutzer ab und befördert ggf. die Warteliste. */
-function cancelUser(client, ev, userId) {
-  const existing = client.db.prepare('SELECT status FROM event_signups WHERE event_id = ? AND user_id = ?').get(ev.id, userId);
+async function cancelUser(client, ev, userId) {
+  const existing = await client.db.prepare('SELECT status FROM event_signups WHERE event_id = ? AND user_id = ?').get(ev.id, userId);
   if (!existing || existing.status === 'abgemeldet') return { changed: false };
 
-  client.db.prepare("UPDATE event_signups SET status = 'abgemeldet' WHERE event_id = ? AND user_id = ?").run(ev.id, userId);
+  await client.db.prepare("UPDATE event_signups SET status = 'abgemeldet' WHERE event_id = ? AND user_id = ?").run(ev.id, userId);
 
   let promoted = null;
   if (existing.status === 'angemeldet' || existing.status === 'anwesend') {
-    promoted = promoteFromWaitlist(client, ev);
+    promoted = await promoteFromWaitlist(client, ev);
   }
   return { changed: true, promoted };
 }
@@ -244,10 +244,10 @@ function cancelUser(client, ev, userId) {
 async function registerAndReply(client, interaction, ev) {
   if (ev.status !== 'geplant') return reply(interaction, { embeds: [warn('Für dieses Event ist keine Anmeldung mehr möglich.')] });
 
-  const res = registerUser(client, ev, interaction.user.id);
+  const res = await registerUser(client, ev, interaction.user.id);
   if (res.status === 'bereits') return reply(interaction, { embeds: [info('Du bist bereits für dieses Event angemeldet.')] });
 
-  increment(client.db, ev.guild_id, 'event_signup');
+  await increment(client.db, ev.guild_id, 'event_signup');
   await updateEventMessage(client, ev);
 
   if (res.status === 'warteliste') {
@@ -260,7 +260,7 @@ async function registerAndReply(client, interaction, ev) {
 async function cancelAndReply(client, interaction, ev) {
   if (ev.status !== 'geplant') return reply(interaction, { embeds: [warn('Für dieses Event ist keine Abmeldung mehr möglich.')] });
 
-  const res = cancelUser(client, ev, interaction.user.id);
+  const res = await cancelUser(client, ev, interaction.user.id);
   if (!res.changed) return reply(interaction, { embeds: [info('Du bist für dieses Event nicht angemeldet.')] });
 
   await updateEventMessage(client, ev);
@@ -299,9 +299,9 @@ async function handleCreate(client, interaction) {
   }
 
   const createdAt = nowSec();
-  const info = client.db
+  const info = await client.db
     .prepare(
-      'INSERT INTO events (guild_id, channel_id, title, description, location, starts_at, capacity, message_id, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)'
+      'INSERT INTO events (guild_id, channel_id, title, description, location, starts_at, capacity, message_id, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id'
     )
     .run(guildId, channel.id, title, description || null, location || null, startsAt, capacity, null, 'geplant', createdAt);
 
@@ -321,14 +321,14 @@ async function handleCreate(client, interaction) {
 
   let message;
   try {
-    message = await channel.send({ embeds: [buildEventEmbed(ev, countsFor(client.db, ev.id))], components: buildEventComponents(ev) });
+    message = await channel.send({ embeds: [buildEventEmbed(ev, await countsFor(client.db, ev.id))], components: buildEventComponents(ev) });
   } catch (err) {
-    client.db.prepare('DELETE FROM events WHERE id = ?').run(ev.id);
+    await client.db.prepare('DELETE FROM events WHERE id = ?').run(ev.id);
     return reply(interaction, { embeds: [error('Das Event konnte nicht gesendet werden. Fehlen dem Bot Rechte im Kanal?')] });
   }
 
-  client.db.prepare('UPDATE events SET message_id = ? WHERE id = ?').run(message.id, ev.id);
-  increment(client.db, guildId, 'event_created');
+  await client.db.prepare('UPDATE events SET message_id = ? WHERE id = ?').run(message.id, ev.id);
+  await increment(client.db, guildId, 'event_created');
 
   return reply(interaction, {
     embeds: [success(`Event **#${ev.id}** wurde in <#${channel.id}> angelegt – Beginn ${ts(startsAt, 'F')} (${ts(startsAt, 'R')}).`)],
@@ -338,20 +338,20 @@ async function handleCreate(client, interaction) {
 /** Unterbefehl: /event liste */
 async function handleList(client, interaction) {
   const guildId = interaction.guildId;
-  const rows = client.db
+  const rows = await client.db
     .prepare("SELECT * FROM events WHERE guild_id = ? AND status = 'geplant' AND starts_at >= ? ORDER BY starts_at ASC LIMIT 15")
     .all(guildId, nowSec());
 
   if (!rows.length) return reply(interaction, { embeds: [info('Derzeit sind keine kommenden Events geplant.')] });
 
-  const fields = rows.map((ev) => {
-    const counts = countsFor(client.db, ev.id);
+  const fields = await Promise.all(rows.map(async (ev) => {
+    const counts = await countsFor(client.db, ev.id);
     const confirmed = counts.angemeldet + counts.anwesend;
     const cap = ev.capacity > 0 ? `${confirmed}/${ev.capacity}` : `${confirmed}`;
     let value = `${ts(ev.starts_at, 'F')} (${ts(ev.starts_at, 'R')})\n👥 ${cap} • ⏳ Warteliste: ${counts.warteliste}`;
     if (ev.location) value += `\n📍 ${truncate(ev.location, 80)}`;
     return { name: `#${ev.id} • ${truncate(ev.title, 80)}`, value };
-  });
+  }));
 
   return reply(interaction, { embeds: [embed({ title: '📅 Kommende Events', fields })] });
 }
@@ -359,7 +359,7 @@ async function handleList(client, interaction) {
 /** Unterbefehl: /event anmelden */
 async function handleSignupCommand(client, interaction) {
   const id = interaction.options.getInteger('id');
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, interaction.guildId);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, interaction.guildId);
   if (!ev) return reply(interaction, { embeds: [error(`Kein Event mit ID **${id}** gefunden.`)] });
   return registerAndReply(client, interaction, ev);
 }
@@ -367,7 +367,7 @@ async function handleSignupCommand(client, interaction) {
 /** Unterbefehl: /event abmelden */
 async function handleCancelCommand(client, interaction) {
   const id = interaction.options.getInteger('id');
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, interaction.guildId);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, interaction.guildId);
   if (!ev) return reply(interaction, { embeds: [error(`Kein Event mit ID **${id}** gefunden.`)] });
   return cancelAndReply(client, interaction, ev);
 }
@@ -380,10 +380,10 @@ async function handleAttendance(client, interaction) {
   }
   const id = interaction.options.getInteger('id');
   const user = interaction.options.getUser('mitglied');
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, guildId);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, guildId);
   if (!ev) return reply(interaction, { embeds: [error(`Kein Event mit ID **${id}** gefunden.`)] });
 
-  client.db
+  await client.db
     .prepare(
       `INSERT INTO event_signups (event_id, user_id, status, created_at) VALUES (?,?,?,?)
        ON CONFLICT(event_id, user_id) DO UPDATE SET status = 'anwesend'`
@@ -392,7 +392,7 @@ async function handleAttendance(client, interaction) {
 
   let xpText = '';
   try {
-    const result = addXp(client, guildId, user.id, ATTEND_XP, 'event_attendance');
+    const result = await addXp(client, guildId, user.id, ATTEND_XP, 'event_attendance');
     xpText = result.leveledUp ? ` (+${ATTEND_XP} XP, neues Level ${result.newLevel}!)` : ` (+${ATTEND_XP} XP)`;
   } catch (err) {
     client.systemLog('warn', MODULE, `XP-Belohnung fehlgeschlagen: ${err.message}`);
@@ -412,7 +412,7 @@ async function handleFollowUp(client, interaction) {
   }
   const id = interaction.options.getInteger('id');
   const text = interaction.options.getString('text').trim();
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, guildId);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ? AND guild_id = ?').get(id, guildId);
   if (!ev) return reply(interaction, { embeds: [error(`Kein Event mit ID **${id}** gefunden.`)] });
 
   const channel = await client.channels.fetch(ev.channel_id).catch(() => null);
@@ -430,7 +430,7 @@ async function handleFollowUp(client, interaction) {
 /** Button-Handler: Anmelden (customId 'event_register:<id>'). */
 async function handleRegister(client, interaction) {
   const id = Number(interaction.customId.split(':')[1]);
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ?').get(id);
   if (!ev || (interaction.guildId && ev.guild_id !== interaction.guildId)) {
     return reply(interaction, { embeds: [error('Dieses Event existiert nicht mehr.')] });
   }
@@ -440,7 +440,7 @@ async function handleRegister(client, interaction) {
 /** Button-Handler: Abmelden (customId 'event_cancel:<id>'). */
 async function handleCancel(client, interaction) {
   const id = Number(interaction.customId.split(':')[1]);
-  const ev = client.db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+  const ev = await client.db.prepare('SELECT * FROM events WHERE id = ?').get(id);
   if (!ev || (interaction.guildId && ev.guild_id !== interaction.guildId)) {
     return reply(interaction, { embeds: [error('Dieses Event existiert nicht mehr.')] });
   }
@@ -450,7 +450,7 @@ async function handleCancel(client, interaction) {
 /** Scheduler-Job: fällige Erinnerungen verschicken (einmalig je Event und Bot-Lauf). */
 async function runReminders(client) {
   const now = nowSec();
-  const rows = client.db.prepare("SELECT * FROM events WHERE status = 'geplant' AND starts_at > ?").all(now - 60);
+  const rows = await client.db.prepare("SELECT * FROM events WHERE status = 'geplant' AND starts_at > ?").all(now - 60);
   for (const ev of rows) {
     if (remindedEvents.has(ev.id)) continue;
     const minutes = Number(client.config.get(ev.guild_id, MODULE, 'reminderMinutes', 30)) || 0;
@@ -462,7 +462,7 @@ async function runReminders(client) {
     try {
       const channel = await client.channels.fetch(ev.channel_id).catch(() => null);
       if (!channel || !channel.isTextBased()) continue;
-      const ids = confirmedIds(client.db, ev.id);
+      const ids = await confirmedIds(client.db, ev.id);
       const mentions = ids.length ? ids.map((user) => `<@${user}>`).join(', ') : '';
       const text =
         `**${truncate(ev.title, 200)}** beginnt ${ts(ev.starts_at, 'R')} (${ts(ev.starts_at, 'F')}).` +
@@ -477,10 +477,10 @@ async function runReminders(client) {
 
 /** Scheduler-Job: abgelaufene Events abschließen. */
 async function runFinish(client) {
-  const rows = client.db.prepare("SELECT * FROM events WHERE status = 'geplant' AND starts_at <= ?").all(nowSec());
+  const rows = await client.db.prepare("SELECT * FROM events WHERE status = 'geplant' AND starts_at <= ?").all(nowSec());
   for (const ev of rows) {
     try {
-      client.db.prepare("UPDATE events SET status = 'beendet' WHERE id = ?").run(ev.id);
+      await client.db.prepare("UPDATE events SET status = 'beendet' WHERE id = ?").run(ev.id);
       const ended = { ...ev, status: 'beendet' };
       await updateEventMessage(client, ended);
 

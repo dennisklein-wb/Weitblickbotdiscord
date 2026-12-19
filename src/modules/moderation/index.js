@@ -36,21 +36,21 @@ function isStaff(client, member) {
 }
 
 /** Schreibt einen Moderations-Log-Eintrag und zählt die Metrik. */
-function logAction(client, guildId, action, moderatorId, targetId, reason) {
+async function logAction(client, guildId, action, moderatorId, targetId, reason) {
   try {
-    client.db
+    await client.db
       .prepare('INSERT INTO moderation_log (guild_id, action, moderator_id, target_id, reason, created_at) VALUES (?,?,?,?,?,?)')
       .run(guildId, action, moderatorId || null, targetId || null, reason ? String(reason) : null, Date.now());
-    increment(client.db, guildId, 'mod_action');
+    await increment(client.db, guildId, 'mod_action');
   } catch (err) {
     client.logger.error(`moderation_log Schreibfehler: ${err.message}`);
   }
 }
 
 /** Zählt die Verwarnungen eines Nutzers. */
-function countWarnings(client, guildId, userId) {
+async function countWarnings(client, guildId, userId) {
   try {
-    const row = client.db.prepare('SELECT COUNT(*) AS c FROM warnings WHERE guild_id = ? AND user_id = ?').get(guildId, userId);
+    const row = await client.db.prepare('SELECT COUNT(*) AS c FROM warnings WHERE guild_id = ? AND user_id = ?').get(guildId, userId);
     return row ? row.c : 0;
   } catch {
     return 0;
@@ -144,14 +144,14 @@ async function handleViolation(client, message, cfg, reasons) {
 
   // Verwarnung persistieren (zählt für die Eskalation)
   try {
-    client.db
+    await client.db
       .prepare('INSERT INTO warnings (guild_id, user_id, moderator_id, reason, created_at) VALUES (?,?,?,?,?)')
       .run(guild.id, message.author.id, 'auto', `Auto-Moderation: ${reasonText}`, Date.now());
   } catch (err) {
     client.logger.error(`Warnung konnte nicht gespeichert werden: ${err.message}`);
   }
 
-  logAction(client, guild.id, 'delete_spam', 'auto', message.author.id, reasonText);
+  await logAction(client, guild.id, 'delete_spam', 'auto', message.author.id, reasonText);
 
   const logEmbed = embed({
     title: '🧹 Auto-Moderation',
@@ -170,13 +170,13 @@ async function handleViolation(client, message, cfg, reasons) {
     .map(Number)
     .filter((n) => n > 0)
     .sort((a, b) => a - b);
-  const count = countWarnings(client, guild.id, message.author.id);
+  const count = await countWarnings(client, guild.id, message.author.id);
 
   if (thresholds.length && count >= thresholds[0] && member && member.moderatable) {
     const minutes = Number(cfg.autoTimeoutMinutes ?? 10) || 10;
     try {
       await member.timeout(minutes * 60000, 'Auto-Moderation: wiederholte Verstöße');
-      logAction(client, guild.id, 'timeout', 'auto', member.id, `Automatischer Timeout (${minutes} Min.) nach ${count} Verwarnungen`);
+      await logAction(client, guild.id, 'timeout', 'auto', member.id, `Automatischer Timeout (${minutes} Min.) nach ${count} Verwarnungen`);
       await sendToChannel(client, cfg.alertChannel, {
         embeds: [
           embed({
@@ -233,12 +233,12 @@ async function handleMemberAdd(client, member) {
       }),
     ],
   });
-  logAction(client, guild.id, 'anti_raid', 'auto', member.id, `Raid-Verdacht: ${arr.length} Joins/${RAID_WINDOW_MS / 1000}s`);
+  await logAction(client, guild.id, 'anti_raid', 'auto', member.id, `Raid-Verdacht: ${arr.length} Joins/${RAID_WINDOW_MS / 1000}s`);
 
   if (tooYoung && member.kickable) {
     try {
       await member.kick('Anti-Raid: junges Konto während Raid');
-      logAction(client, guild.id, 'kick', 'auto', member.id, 'Anti-Raid: Kick junges Konto');
+      await logAction(client, guild.id, 'kick', 'auto', member.id, 'Anti-Raid: Kick junges Konto');
     } catch (err) {
       client.logger.warn(`Anti-Raid Kick fehlgeschlagen: ${err.message}`);
     }
@@ -272,7 +272,7 @@ async function handleMemberUpdate(client, oldMember, newMember) {
       }),
     ],
   });
-  logAction(client, guild.id, 'role_grant', 'auto', newMember.id, `Verwaltungsrolle vergeben: ${names}`);
+  await logAction(client, guild.id, 'role_grant', 'auto', newMember.id, `Verwaltungsrolle vergeben: ${names}`);
 }
 
 /* ------------------------------------------------------------------ *
@@ -291,12 +291,12 @@ async function handleWarn(client, interaction) {
 
     const reason = interaction.options.getString('grund') || 'Kein Grund angegeben';
     try {
-      const res = client.db
-        .prepare('INSERT INTO warnings (guild_id, user_id, moderator_id, reason, created_at) VALUES (?,?,?,?,?)')
+      const res = await client.db
+        .prepare('INSERT INTO warnings (guild_id, user_id, moderator_id, reason, created_at) VALUES (?,?,?,?,?) RETURNING id')
         .run(guild.id, member.id, interaction.user.id, reason, Date.now());
       const id = res.lastInsertRowid;
-      logAction(client, guild.id, 'warn', interaction.user.id, member.id, reason);
-      const count = countWarnings(client, guild.id, member.id);
+      await logAction(client, guild.id, 'warn', interaction.user.id, member.id, reason);
+      const count = await countWarnings(client, guild.id, member.id);
       const cfg = getCfg(client, guild.id);
 
       await sendToChannel(client, cfg.logChannel, {
@@ -328,7 +328,7 @@ async function handleWarn(client, interaction) {
   if (sub === 'liste') {
     const member = interaction.options.getMember('mitglied');
     if (!member) return interaction.reply({ embeds: [error('Mitglied nicht gefunden.')], flags: MessageFlags.Ephemeral });
-    const rows = client.db
+    const rows = await client.db
       .prepare('SELECT id, moderator_id, reason, created_at FROM warnings WHERE guild_id = ? AND user_id = ? ORDER BY id DESC LIMIT 20')
       .all(guild.id, member.id);
     if (!rows.length) return interaction.reply({ embeds: [info(`<@${member.id}> hat keine Verwarnungen.`)], flags: MessageFlags.Ephemeral });
@@ -344,10 +344,10 @@ async function handleWarn(client, interaction) {
 
   if (sub === 'entfernen') {
     const id = interaction.options.getInteger('id');
-    const row = client.db.prepare('SELECT id, user_id FROM warnings WHERE id = ? AND guild_id = ?').get(id, guild.id);
+    const row = await client.db.prepare('SELECT id, user_id FROM warnings WHERE id = ? AND guild_id = ?').get(id, guild.id);
     if (!row) return interaction.reply({ embeds: [error('Verwarnung nicht gefunden.')], flags: MessageFlags.Ephemeral });
-    client.db.prepare('DELETE FROM warnings WHERE id = ? AND guild_id = ?').run(id, guild.id);
-    logAction(client, guild.id, 'warn_remove', interaction.user.id, row.user_id, `Verwarnung #${id} entfernt`);
+    await client.db.prepare('DELETE FROM warnings WHERE id = ? AND guild_id = ?').run(id, guild.id);
+    await logAction(client, guild.id, 'warn_remove', interaction.user.id, row.user_id, `Verwarnung #${id} entfernt`);
     return interaction.reply({ embeds: [success(`Verwarnung #${id} wurde entfernt.`)], flags: MessageFlags.Ephemeral });
   }
 }
@@ -362,7 +362,7 @@ async function handleTimeout(client, interaction) {
 
   try {
     await member.timeout(minutes * 60000, `${reason} (durch ${interaction.user.tag})`);
-    logAction(client, guild.id, 'timeout', interaction.user.id, member.id, `${minutes} Min.: ${reason}`);
+    await logAction(client, guild.id, 'timeout', interaction.user.id, member.id, `${minutes} Min.: ${reason}`);
     const cfg = getCfg(client, guild.id);
     await sendToChannel(client, cfg.logChannel, {
       embeds: [
@@ -394,7 +394,7 @@ async function handleKick(client, interaction) {
 
   try {
     await member.kick(`${reason} (durch ${interaction.user.tag})`);
-    logAction(client, guild.id, 'kick', interaction.user.id, member.id, reason);
+    await logAction(client, guild.id, 'kick', interaction.user.id, member.id, reason);
     const cfg = getCfg(client, guild.id);
     await sendToChannel(client, cfg.logChannel, {
       embeds: [
@@ -425,7 +425,7 @@ async function handleBan(client, interaction) {
 
   try {
     await guild.members.ban(user.id, { reason: `${reason} (durch ${interaction.user.tag})` });
-    logAction(client, guild.id, 'ban', interaction.user.id, user.id, reason);
+    await logAction(client, guild.id, 'ban', interaction.user.id, user.id, reason);
     const cfg = getCfg(client, guild.id);
     await sendToChannel(client, cfg.logChannel, {
       embeds: [
@@ -453,11 +453,11 @@ async function handleModlogs(client, interaction) {
   const target = interaction.options.getUser('mitglied');
   let rows;
   if (target) {
-    rows = client.db
+    rows = await client.db
       .prepare('SELECT action, moderator_id, target_id, reason, created_at FROM moderation_log WHERE guild_id = ? AND target_id = ? ORDER BY id DESC LIMIT 15')
       .all(guild.id, target.id);
   } else {
-    rows = client.db
+    rows = await client.db
       .prepare('SELECT action, moderator_id, target_id, reason, created_at FROM moderation_log WHERE guild_id = ? ORDER BY id DESC LIMIT 15')
       .all(guild.id);
   }
@@ -493,8 +493,8 @@ async function handleFilter(client, interaction) {
     if (!wort) return interaction.reply({ embeds: [error('Ungültiges Wort.')], flags: MessageFlags.Ephemeral });
     if (words.includes(wort)) return interaction.reply({ embeds: [info(`\`${wort}\` ist bereits im Filter.`)], flags: MessageFlags.Ephemeral });
     words.push(wort);
-    client.config.set(guild.id, MODULE, 'blockedWords', words);
-    logAction(client, guild.id, 'filter_add', interaction.user.id, null, `Wort hinzugefügt: ${wort}`);
+    await client.config.set(guild.id, MODULE, 'blockedWords', words);
+    await logAction(client, guild.id, 'filter_add', interaction.user.id, null, `Wort hinzugefügt: ${wort}`);
     return interaction.reply({ embeds: [success(`\`${wort}\` wurde zum Filter hinzugefügt.`)], flags: MessageFlags.Ephemeral });
   }
 
@@ -502,8 +502,8 @@ async function handleFilter(client, interaction) {
     const wort = (interaction.options.getString('wort') || '').trim().toLowerCase();
     if (!words.includes(wort)) return interaction.reply({ embeds: [info(`\`${wort}\` ist nicht im Filter.`)], flags: MessageFlags.Ephemeral });
     const next = words.filter((w) => w !== wort);
-    client.config.set(guild.id, MODULE, 'blockedWords', next);
-    logAction(client, guild.id, 'filter_remove', interaction.user.id, null, `Wort entfernt: ${wort}`);
+    await client.config.set(guild.id, MODULE, 'blockedWords', next);
+    await logAction(client, guild.id, 'filter_remove', interaction.user.id, null, `Wort entfernt: ${wort}`);
     return interaction.reply({ embeds: [success(`\`${wort}\` wurde aus dem Filter entfernt.`)], flags: MessageFlags.Ephemeral });
   }
 }
@@ -528,8 +528,8 @@ async function handleSetup(client, interaction) {
   const autoTimeoutMinutes = interaction.options.getInteger('autoTimeoutMinutes');
   if (autoTimeoutMinutes !== null) updates.autoTimeoutMinutes = autoTimeoutMinutes;
 
-  client.config.setMany(guild.id, MODULE, updates);
-  logAction(client, guild.id, 'setup', interaction.user.id, null, 'Moderations-Einstellungen aktualisiert');
+  await client.config.setMany(guild.id, MODULE, updates);
+  await logAction(client, guild.id, 'setup', interaction.user.id, null, 'Moderations-Einstellungen aktualisiert');
 
   const summary = Object.entries(updates)
     .map(([k, v]) => `• **${k}**: ${v === null ? '—' : v}`)

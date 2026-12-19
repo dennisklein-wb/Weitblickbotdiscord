@@ -123,23 +123,23 @@ async function createChallenge(client, guild, channel, { type, title, descriptio
   const endsAt = now + clamp(Number(durationHours) || 24, 1, 720) * 3600000;
   const finalTitle = truncate(title || defaultTitle(type), 100);
 
-  const inserted = client.db
+  const inserted = await client.db
     .prepare(
       `INSERT INTO challenges (guild_id, channel_id, type, title, description, data, starts_at, ends_at, status, created_at)
-       VALUES (?,?,?,?,?,?,?,?, 'laufend', ?)`
+       VALUES (?,?,?,?,?,?,?,?, 'laufend', ?) RETURNING id`
     )
     .run(guild.id, channel.id, type, finalTitle, description || null, JSON.stringify(data), now, endsAt, now);
   const id = Number(inserted.lastInsertRowid);
 
-  const row = client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
+  const row = await client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
   await channel.send({ embeds: [buildChallengeEmbed(row, data)], components: buildComponents(row, data) });
   return row;
 }
 
 /** Speichert einen Challenge-Eintrag (pro Nutzer nur der letzte). */
-function storeEntry(client, challengeId, userId, value, correct) {
-  client.db.prepare('DELETE FROM challenge_entries WHERE challenge_id = ? AND user_id = ?').run(challengeId, userId);
-  client.db
+async function storeEntry(client, challengeId, userId, value, correct) {
+  await client.db.prepare('DELETE FROM challenge_entries WHERE challenge_id = ? AND user_id = ?').run(challengeId, userId);
+  await client.db
     .prepare('INSERT INTO challenge_entries (challenge_id, user_id, value, correct, created_at) VALUES (?,?,?,?,?)')
     .run(challengeId, userId, value, correct, Date.now());
 }
@@ -186,21 +186,21 @@ function determineWinners(data, entries) {
 async function finalizeChallenge(client, row) {
   if (!row || row.status === 'beendet') return;
   const guildId = row.guild_id;
-  client.db.prepare("UPDATE challenges SET status = 'beendet' WHERE id = ?").run(row.id);
+  await client.db.prepare("UPDATE challenges SET status = 'beendet' WHERE id = ?").run(row.id);
 
   const data = parseData(row);
-  const entries = client.db.prepare('SELECT * FROM challenge_entries WHERE challenge_id = ?').all(row.id);
+  const entries = await client.db.prepare('SELECT * FROM challenge_entries WHERE challenge_id = ?').all(row.id);
   const winners = determineWinners(data, entries);
 
   // XP an Teilnehmer und Gewinner
   for (const e of entries) {
-    xpService.addXp(client, guildId, e.user_id, 5, 'challenge');
+    await xpService.addXp(client, guildId, e.user_id, 5, 'challenge');
   }
   for (const winnerId of winners) {
-    xpService.addXp(client, guildId, winnerId, 25, 'challenge_winner');
+    await xpService.addXp(client, guildId, winnerId, 25, 'challenge_winner');
   }
   try {
-    analytics.increment(client.db, guildId, 'challenge_played');
+    await analytics.increment(client.db, guildId, 'challenge_played');
   } catch {
     /* optional */
   }
@@ -234,7 +234,7 @@ async function finalizeChallenge(client, row) {
 
 /** Prüft und schließt abgelaufene Challenges. */
 async function checkExpiredChallenges(client) {
-  const rows = client.db.prepare("SELECT * FROM challenges WHERE status = 'laufend' AND ends_at <= ?").all(Date.now());
+  const rows = await client.db.prepare("SELECT * FROM challenges WHERE status = 'laufend' AND ends_at <= ?").all(Date.now());
   for (const row of rows) {
     try {
       await finalizeChallenge(client, row);
@@ -255,7 +255,7 @@ async function autoWeeklyChallenge(client) {
         client.config.get(guild.id, MODULE, 'channel', null) || client.config.get(guild.id, MODULE, 'announceChannel', null);
       if (!channelId) continue;
 
-      const last = client.db
+      const last = await client.db
         .prepare("SELECT created_at FROM challenges WHERE guild_id = ? AND data LIKE ? ORDER BY created_at DESC LIMIT 1")
         .get(guild.id, '%"auto":true%');
       if (last && Date.now() - last.created_at < 6 * 86400000) continue;
@@ -356,7 +356,7 @@ const command = {
       }
 
       if (sub === 'liste') {
-        const rows = client.db
+        const rows = await client.db
           .prepare("SELECT * FROM challenges WHERE guild_id = ? AND status IN ('laufend','geplant') ORDER BY ends_at ASC LIMIT 20")
           .all(guildId);
         const lines = rows.length
@@ -376,7 +376,7 @@ const command = {
           });
         }
         const id = interaction.options.getInteger('id', true);
-        const row = client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
+        const row = await client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
         if (!row || row.guild_id !== guildId) {
           return interaction.reply({
             embeds: [embed({ title: '⚠️ Hinweis', description: 'Challenge nicht gefunden.', color: theme.warning, footer: null })],
@@ -410,7 +410,7 @@ const entryButton = {
   async execute(client, interaction) {
     const id = Number(interaction.customId.split(':')[1]);
     try {
-      const row = client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
+      const row = await client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
       if (!row || row.status !== 'laufend' || row.ends_at <= Date.now()) {
         return interaction.reply({
           embeds: [embed({ title: '⚠️ Hinweis', description: 'Diese Challenge ist nicht mehr aktiv.', color: theme.warning, footer: null })],
@@ -458,7 +458,7 @@ const entryModal = {
   async execute(client, interaction) {
     const id = Number(interaction.customId.split(':')[1]);
     try {
-      const row = client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
+      const row = await client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
       if (!row || row.status !== 'laufend' || row.ends_at <= Date.now()) {
         return interaction.reply({
           embeds: [embed({ title: '⚠️ Hinweis', description: 'Diese Challenge ist nicht mehr aktiv.', color: theme.warning, footer: null })],
@@ -493,7 +493,7 @@ const entryModal = {
         note = 'Dein Beitrag wurde gespeichert. Danke fürs Mitmachen!';
       }
 
-      storeEntry(client, id, interaction.user.id, value, correct);
+      await storeEntry(client, id, interaction.user.id, value, correct);
       return interaction.reply({
         embeds: [embed({ title: '✅ Teilnahme registriert', description: note, color: theme.success, footer: null })],
         flags: MessageFlags.Ephemeral,
@@ -516,7 +516,7 @@ const trueFalseButton = {
     const id = Number(parts[1]);
     const value = Number(parts[2]);
     try {
-      const row = client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
+      const row = await client.db.prepare('SELECT * FROM challenges WHERE id = ?').get(id);
       if (!row || row.status !== 'laufend' || row.ends_at <= Date.now()) {
         return interaction.reply({
           embeds: [embed({ title: '⚠️ Hinweis', description: 'Diese Challenge ist nicht mehr aktiv.', color: theme.warning, footer: null })],
@@ -525,7 +525,7 @@ const trueFalseButton = {
       }
       const data = parseData(row);
       const correct = value === (data.correct ? 1 : 0) ? 1 : 0;
-      storeEntry(client, id, interaction.user.id, value, correct);
+      await storeEntry(client, id, interaction.user.id, value, correct);
       return interaction.reply({
         embeds: [embed({ title: '✅ Antwort gespeichert', description: 'Danke für deine Teilnahme – die Auflösung folgt am Ende.', color: theme.success, footer: null })],
         flags: MessageFlags.Ephemeral,

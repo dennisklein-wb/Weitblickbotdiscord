@@ -1,34 +1,136 @@
 'use strict';
 
-const path = require('path');
-const fs = require('fs');
-const { DatabaseSync } = require('node:sqlite');
+const { Pool } = require('pg');
 const { env } = require('./env');
+const { createLogger } = require('./logger');
 
-let db = null;
+const log = createLogger('db');
 
-/** Erstellt bzw. öffnet die SQLite-Datenbank und führt alle Migrationen aus. */
-function initDatabase(customPath) {
-  const dbPath = customPath || env.databasePath;
-  const isMemory = dbPath === ':memory:';
-  const resolved = isMemory ? ':memory:' : path.resolve(dbPath);
+let instance = null;
 
-  if (!isMemory) {
-    const dir = path.dirname(resolved);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+/**
+ * Wandelt SQLite-Platzhalter (?) in Postgres-Platzhalter ($1, $2, ...) um.
+ * Ermöglicht, bestehende Abfragen unverändert weiterzuverwenden.
+ */
+function toPgPlaceholders(sql) {
+  let index = 0;
+  return sql.replace(/\?/g, () => `$${++index}`);
+}
+
+/** Normalisiert Argumente: erlaubt sowohl (a, b) als auch ([a, b]). */
+function normalizeParams(args) {
+  if (args.length === 1 && Array.isArray(args[0])) return args[0];
+  return args;
+}
+
+/** Kompatibilitätsschicht: bildet die prepare().get/all/run-Oberfläche asynchron ab. */
+class Statement {
+  constructor(database, sql) {
+    this.database = database;
+    this.text = toPgPlaceholders(sql);
   }
 
-  db = new DatabaseSync(resolved);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
+  async get(...args) {
+    const res = await this.database.pool.query(this.text, normalizeParams(args));
+    return res.rows[0];
+  }
 
-  db.exec(SCHEMA);
-  return db;
+  async all(...args) {
+    const res = await this.database.pool.query(this.text, normalizeParams(args));
+    return res.rows;
+  }
+
+  async run(...args) {
+    const res = await this.database.pool.query(this.text, normalizeParams(args));
+    return {
+      lastInsertRowid: res.rows[0] && res.rows[0].id !== undefined ? Number(res.rows[0].id) : null,
+      changes: res.rowCount,
+      rows: res.rows,
+    };
+  }
+}
+
+class Database {
+  constructor(pool) {
+    this.pool = pool;
+  }
+
+  prepare(sql) {
+    return new Statement(this, sql);
+  }
+
+  query(text, params = []) {
+    return this.pool.query(toPgPlaceholders(text), params);
+  }
+
+  exec(sql) {
+    return this.pool.query(sql);
+  }
+
+  close() {
+    return this.pool.end();
+  }
+}
+
+function buildPoolConfig() {
+  const pg = env.postgres;
+  const base = {
+    max: pg.max,
+    min: pg.min,
+    idleTimeoutMillis: pg.idleTimeoutMillis,
+    connectionTimeoutMillis: pg.connectionTimeoutMillis,
+  };
+  if (pg.ssl) base.ssl = { rejectUnauthorized: false };
+  if (pg.url) return { ...base, connectionString: pg.url };
+  return {
+    ...base,
+    host: pg.host,
+    port: pg.port,
+    user: pg.user,
+    password: pg.password,
+    database: pg.database,
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Baut die Verbindung mit Wiederholungsversuchen (konfigurierbar) auf. */
+async function connectWithRetry(pool) {
+  const pg = env.postgres;
+  let attempt = 0;
+  let delay = pg.backoffBase;
+  for (;;) {
+    try {
+      await pool.query('SELECT 1');
+      return;
+    } catch (err) {
+      attempt += 1;
+      if (attempt > pg.retries) throw err;
+      log.warn(`DB-Verbindung fehlgeschlagen (Versuch ${attempt}/${pg.retries}): ${err.message}`);
+      await sleep(delay);
+      delay = Math.max(delay, 1) * Math.max(pg.backoffMultiplier, 1);
+    }
+  }
+}
+
+/** Stellt die Datenbankverbindung her, prüft das Schema und liefert die DB-Instanz. */
+async function initDatabase() {
+  if (instance) return instance;
+
+  const pool = new Pool(buildPoolConfig());
+  pool.on('error', (err) => log.error(`Unerwarteter DB-Fehler im Pool: ${err.message}`));
+
+  await connectWithRetry(pool);
+  await pool.query(SCHEMA);
+
+  instance = new Database(pool);
+  log.info('PostgreSQL verbunden und Schema geprüft.');
+  return instance;
 }
 
 function getDb() {
-  if (!db) throw new Error('Datenbank wurde nicht initialisiert. initDatabase() zuerst aufrufen.');
-  return db;
+  if (!instance) throw new Error('Datenbank wurde nicht initialisiert. initDatabase() zuerst aufrufen.');
+  return instance;
 }
 
 const SCHEMA = `
@@ -55,7 +157,7 @@ CREATE TABLE IF NOT EXISTS members (
 
 -- Mitglieder-Ereignisse (Wachstum)
 CREATE TABLE IF NOT EXISTS member_events (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   type       TEXT NOT NULL,
@@ -64,7 +166,7 @@ CREATE TABLE IF NOT EXISTS member_events (
 
 -- Quiz-Auswertung pro Teilnahme
 CREATE TABLE IF NOT EXISTS quiz_participation (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           SERIAL PRIMARY KEY,
   guild_id     TEXT NOT NULL,
   user_id      TEXT NOT NULL,
   question_id  TEXT NOT NULL,
@@ -87,7 +189,7 @@ CREATE TABLE IF NOT EXISTS quiz_stats (
 
 -- Veröffentlichte Quiz-Nachrichten (für Reveal)
 CREATE TABLE IF NOT EXISTS quiz_history (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   guild_id      TEXT NOT NULL,
   channel_id    TEXT NOT NULL,
   message_id    TEXT,
@@ -99,7 +201,7 @@ CREATE TABLE IF NOT EXISTS quiz_history (
 
 -- Duelle
 CREATE TABLE IF NOT EXISTS duels (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  id               SERIAL PRIMARY KEY,
   guild_id         TEXT NOT NULL,
   challenger_id    TEXT NOT NULL,
   opponent_id      TEXT NOT NULL,
@@ -113,7 +215,7 @@ CREATE TABLE IF NOT EXISTS duels (
 
 -- Verwarnungen
 CREATE TABLE IF NOT EXISTS warnings (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           SERIAL PRIMARY KEY,
   guild_id     TEXT NOT NULL,
   user_id      TEXT NOT NULL,
   moderator_id TEXT NOT NULL,
@@ -123,7 +225,7 @@ CREATE TABLE IF NOT EXISTS warnings (
 
 -- Moderations-Log
 CREATE TABLE IF NOT EXISTS moderation_log (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           SERIAL PRIMARY KEY,
   guild_id     TEXT NOT NULL,
   action       TEXT NOT NULL,
   moderator_id TEXT,
@@ -134,7 +236,7 @@ CREATE TABLE IF NOT EXISTS moderation_log (
 
 -- CRM Leads
 CREATE TABLE IF NOT EXISTS leads (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  id             SERIAL PRIMARY KEY,
   guild_id       TEXT NOT NULL,
   user_id        TEXT NOT NULL,
   added_by       TEXT,
@@ -149,7 +251,7 @@ CREATE TABLE IF NOT EXISTS leads (
 );
 
 CREATE TABLE IF NOT EXISTS lead_notes (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   lead_id    INTEGER NOT NULL,
   author_id  TEXT NOT NULL,
   content    TEXT NOT NULL,
@@ -158,7 +260,7 @@ CREATE TABLE IF NOT EXISTS lead_notes (
 );
 
 CREATE TABLE IF NOT EXISTS lead_audit (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   lead_id    INTEGER,
   actor_id   TEXT,
@@ -169,7 +271,7 @@ CREATE TABLE IF NOT EXISTS lead_audit (
 
 -- AI-Interesse Warnungen (nur zur menschlichen Prüfung)
 CREATE TABLE IF NOT EXISTS ai_alerts (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   channel_id TEXT NOT NULL,
@@ -183,7 +285,7 @@ CREATE TABLE IF NOT EXISTS ai_alerts (
 
 -- Vorschläge
 CREATE TABLE IF NOT EXISTS suggestions (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   content    TEXT NOT NULL,
@@ -204,7 +306,7 @@ CREATE TABLE IF NOT EXISTS suggestion_votes (
 
 -- Gewinnspiele
 CREATE TABLE IF NOT EXISTS giveaways (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   guild_id      TEXT NOT NULL,
   channel_id    TEXT NOT NULL,
   prize         TEXT NOT NULL,
@@ -226,7 +328,7 @@ CREATE TABLE IF NOT EXISTS giveaway_entries (
 
 -- Umfragen
 CREATE TABLE IF NOT EXISTS polls (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   channel_id TEXT NOT NULL,
   question   TEXT NOT NULL,
@@ -247,7 +349,7 @@ CREATE TABLE IF NOT EXISTS poll_votes (
 
 -- Events / Webinare
 CREATE TABLE IF NOT EXISTS events (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id          SERIAL PRIMARY KEY,
   guild_id    TEXT NOT NULL,
   channel_id  TEXT NOT NULL,
   title       TEXT NOT NULL,
@@ -271,7 +373,7 @@ CREATE TABLE IF NOT EXISTS event_signups (
 
 -- Challenges
 CREATE TABLE IF NOT EXISTS challenges (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id          SERIAL PRIMARY KEY,
   guild_id    TEXT NOT NULL,
   channel_id  TEXT,
   type        TEXT NOT NULL,
@@ -285,10 +387,10 @@ CREATE TABLE IF NOT EXISTS challenges (
 );
 
 CREATE TABLE IF NOT EXISTS challenge_entries (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           SERIAL PRIMARY KEY,
   challenge_id INTEGER NOT NULL,
   user_id      TEXT NOT NULL,
-  value        REAL,
+  value        DOUBLE PRECISION,
   correct      INTEGER,
   created_at   INTEGER NOT NULL,
   FOREIGN KEY (challenge_id) REFERENCES challenges(id) ON DELETE CASCADE
@@ -296,7 +398,7 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
 
 -- XP-Verlauf (für Analytics)
 CREATE TABLE IF NOT EXISTS xp_log (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   amount     INTEGER NOT NULL,
@@ -315,7 +417,7 @@ CREATE TABLE IF NOT EXISTS analytics_daily (
 
 -- Nutzung der Finanzrechner
 CREATE TABLE IF NOT EXISTS tool_usage (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
   tool       TEXT NOT NULL,
@@ -342,7 +444,7 @@ CREATE TABLE IF NOT EXISTS temp_voice (
 
 -- System-Log / Statusanzeige
 CREATE TABLE IF NOT EXISTS system_log (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  id         SERIAL PRIMARY KEY,
   guild_id   TEXT,
   level      TEXT NOT NULL,
   module     TEXT,

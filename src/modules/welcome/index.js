@@ -108,13 +108,13 @@ async function onMemberAdd(client, member) {
     const cfg = client.config.getModule(guild.id, MODULE);
 
     // Rejoin erkennen: gab es bereits einen join/rejoin dieses Nutzers?
-    const prior = client.db
+    const prior = await client.db
       .prepare("SELECT 1 FROM member_events WHERE guild_id = ? AND user_id = ? AND type IN ('join','rejoin') LIMIT 1")
       .get(guild.id, member.id);
     const isRejoin = !!prior;
 
     // Ereignis protokollieren
-    client.db
+    await client.db
       .prepare('INSERT INTO member_events (guild_id, user_id, type, created_at) VALUES (?, ?, ?, ?)')
       .run(guild.id, member.id, isRejoin ? 'rejoin' : 'join', Date.now());
 
@@ -192,7 +192,7 @@ async function onMemberRemove(client, member) {
     if (!guild) return;
     if (!client.config.isEnabled(guild.id, MODULE)) return;
 
-    client.db
+    await client.db
       .prepare('INSERT INTO member_events (guild_id, user_id, type, created_at) VALUES (?, ?, ?, ?)')
       .run(guild.id, member.id, 'leave', Date.now());
 
@@ -390,7 +390,7 @@ async function handleSetup(client, interaction) {
     return interaction.reply({ embeds: [warn('Es wurden keine Werte zum Speichern übergeben.')], flags: MessageFlags.Ephemeral });
   }
 
-  client.config.setMany(guildId, MODULE, entries);
+  await client.config.setMany(guildId, MODULE, entries);
 
   const fields = Object.entries(entries).map(([key, value]) => ({
     name: LABELS[key] || key,
@@ -496,7 +496,7 @@ async function handleRulesPanel(client, interaction) {
   const text = (provided && provided.trim()) || cfg.rulesMessage || 'Bitte beachte unsere Community-Regeln und sei respektvoll.';
 
   if (provided && provided.trim()) {
-    client.config.set(interaction.guildId, MODULE, 'rulesMessage', provided.trim());
+    await client.config.set(interaction.guildId, MODULE, 'rulesMessage', provided.trim());
   }
 
   let target = await fetchChannel(interaction.guild, cfg.rulesChannel);
