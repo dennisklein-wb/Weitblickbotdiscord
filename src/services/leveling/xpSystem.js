@@ -6,6 +6,7 @@ import { logEvent, EVENT_TYPES } from '../loggingService.js';
 import { formatLogLine } from '../../utils/logging/logEmbeds.js';
 import { Mutex } from '../../utils/mutex.js';
 import { wrapServiceBoundary } from '../../utils/errorHandler.js';
+import { increment } from '../wbAnalytics.js';
 
 /**
  * Award XP to a member. Returns null when XP is skipped (disabled/invalid amount).
@@ -74,6 +75,13 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
     }
 
     await saveUserLevelData(client, guild.id, member.user.id, levelData);
+
+    // Aggregierte Weitblick-Analytics (Tages- und Gesamtwert, optional).
+    try {
+      await increment(client, guild.id, 'xp_awarded', xpToAdd);
+      await increment(client, guild.id, 'xp_total', xpToAdd);
+      await increment(client, guild.id, 'messages');
+    } catch { /* Analytics optional */ }
 
     return {
       level: levelData.level,

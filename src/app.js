@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { Client, Collection, GatewayIntentBits } from 'discord.js';
 import { REST } from '@discordjs/rest';
 import express from 'express';
@@ -11,6 +11,7 @@ import { getServerCounters, saveServerCounters, updateCounter } from './services
 import { logger, startupLog, shutdownLog } from './utils/logger.js';
 import { checkBirthdays } from './services/birthdayService.js';
 import { checkGiveaways } from './services/giveawayService.js';
+import { runAppointmentReminders, runDailyQuiz, runChallengeChecks, runWeeklyChallenge, runBirthdayGreetings, runPollAutoClose, runReportChecks, runCrmFollowUps, runCrmRetention, runEventReminders, runEventFinish, runGiveawayAutoClose } from './services/weitblickScheduler.js';
 import { loadCommands, registerCommands as registerSlashCommands } from './handlers/loaders/commandLoader.js';
 import { runSafeTask, handleTaskError, ErrorCodes } from './utils/errorHandler.js';
 import { initializeMusic } from './services/music/riffySetup.js';
@@ -251,6 +252,18 @@ class TitanBot extends Client {
     cron.schedule('0 6 * * *', runSafeTask('birthday_check', () => checkBirthdays(this)));
     cron.schedule('* * * * *', runSafeTask('giveaway_check', () => checkGiveaways(this)));
     cron.schedule('*/15 * * * *', runSafeTask('counter_update', () => this.updateAllCounters()));
+    cron.schedule('0 9 * * *', runSafeTask('weitblick_daily_quiz', () => runDailyQuiz(this)));
+    cron.schedule('*/10 * * * *', runSafeTask('weitblick_reminders', () => runAppointmentReminders(this)));
+    cron.schedule('* * * * *', runSafeTask('weitblick_challenges_check', () => runChallengeChecks(this)));
+    cron.schedule('0 9 * * *', runSafeTask('weitblick_challenges_auto', () => runWeeklyChallenge(this)));
+    cron.schedule('0 9 * * *', runSafeTask('weitblick_birthdays', () => runBirthdayGreetings(this)));
+    cron.schedule('* * * * *', runSafeTask('weitblick_polls_close', () => runPollAutoClose(this)));
+    cron.schedule('0 * * * *', runSafeTask('weitblick_weekly_report', () => runReportChecks(this)));
+    cron.schedule('0 8 * * *', runSafeTask('weitblick_crm_followups', () => runCrmFollowUps(this)));
+    cron.schedule('30 3 * * *', runSafeTask('weitblick_crm_retention', () => runCrmRetention(this)));
+    cron.schedule('* * * * *', runSafeTask('weitblick_event_reminders', () => runEventReminders(this)));
+    cron.schedule('* * * * *', runSafeTask('weitblick_event_finish', () => runEventFinish(this)));
+    cron.schedule('* * * * *', runSafeTask('weitblick_giveaway_close', () => runGiveawayAutoClose(this)));
   }
 
   async updateAllCounters() {
